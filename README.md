@@ -10,7 +10,9 @@ Apple Silicon macOS is the first target. Lost passphrase cannot be recovered.
 
 ## Documentation
 
-- [Design system](DESIGN.md) — layout, tokens, components (lime dashboard language on egui)
+- [Design system](DESIGN.md) — dark + lime, vault tabs, master–detail
+- [Architecture & agent boundary](docs/architecture-and-agent-boundary.md) — why AI cannot read secrets; future mediated use
+- [Update delivery](docs/update-delivery.md) — patch/update options (explore only)
 - [Development setup](docs/development-setup.md) — toolchain, build, test, run
 
 More guides land under [`docs/`](docs/) over time.

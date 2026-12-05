@@ -24,7 +24,6 @@ struct ItemDraft {
     vault_id: Uuid,
     replace: Option<Uuid>,
     item: Item,
-    /// Field ids currently in "edit value" mode for concealed fields.
     editing_secret: Vec<Uuid>,
     new_custom_label: String,
     new_custom_kind: FieldKind,
@@ -41,6 +40,7 @@ pub struct GriphookApp {
     confirm_delete_item: Option<Uuid>,
     confirm_delete_vault: Option<Uuid>,
     new_vault_name: String,
+    show_add_vault: bool,
     rename_vault_id: Option<Uuid>,
     rename_vault_name: String,
     move_item_id: Option<Uuid>,
@@ -66,6 +66,7 @@ impl GriphookApp {
             confirm_delete_item: None,
             confirm_delete_vault: None,
             new_vault_name: String::new(),
+            show_add_vault: false,
             rename_vault_id: None,
             rename_vault_name: String::new(),
             move_item_id: None,
@@ -173,26 +174,24 @@ impl eframe::App for GriphookApp {
         let clocks = Clocks::now();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                match &self.screen {
-                    Screen::Loading => {
-                        theme::auth_shell(ui, |ui| {
-                            ui.label(theme::title("Griphook"));
-                            ui.label(theme::meta("Starting…"));
-                        });
-                    }
-                    Screen::Fatal(msg) => {
-                        let msg = msg.clone();
-                        theme::auth_shell(ui, |ui| {
-                            ui.label(theme::title("Griphook"));
-                            ui.add_space(8.0);
-                            ui.label(theme::error_text(msg));
-                        });
-                    }
-                    Screen::Setup => self.ui_setup(ui),
-                    Screen::Unlock => self.ui_unlock(ui),
-                    Screen::Main => self.ui_main(ui, clocks),
+            .show(ui, |ui| match &self.screen {
+                Screen::Loading => {
+                    theme::auth_shell(ui, |ui| {
+                        ui.label(theme::title("Griphook"));
+                        ui.label(theme::meta("Starting…"));
+                    });
                 }
+                Screen::Fatal(msg) => {
+                    let msg = msg.clone();
+                    theme::auth_shell(ui, |ui| {
+                        ui.label(theme::title("Griphook"));
+                        ui.add_space(8.0);
+                        ui.label(theme::error_text(msg));
+                    });
+                }
+                Screen::Setup => self.ui_setup(ui),
+                Screen::Unlock => self.ui_unlock(ui),
+                Screen::Main => self.ui_main(ui, clocks),
             });
     }
 }
@@ -283,8 +282,10 @@ impl GriphookApp {
         if self.change_pass_open {
             theme::page_frame().show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                theme::shell_frame().show(ui, |ui| {
-                    theme::card_frame().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    theme::auth_card_frame().show(ui, |ui| {
+                        ui.set_width(420.0);
                         self.ui_change_pass(ui);
                     });
                 });
@@ -307,7 +308,6 @@ impl GriphookApp {
         let selected_vault = self.session.as_ref().and_then(|s| s.selected_vault);
         let selected_item = self.session.as_ref().and_then(|s| s.selected_item);
         let hits = self.session.as_ref().map(|s| s.search()).unwrap_or_default();
-        let total_items: usize = profile_vaults.iter().map(|(_, _, n)| *n).sum();
         let status = self.session.as_ref().and_then(|s| s.status.clone());
 
         enum Action {
@@ -321,6 +321,7 @@ impl GriphookApp {
             SelectItem(Uuid),
             Lock,
             OpenChangePass,
+            ToggleAddVault,
         }
         let mut actions = Vec::new();
         let mut query = self
@@ -331,214 +332,150 @@ impl GriphookApp {
 
         theme::page_frame().show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            theme::shell_frame().show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    // —— Rail ——
-                    theme::rail_frame().show(ui, |ui| {
-                        ui.set_width(72.0);
-                        ui.set_min_height(ui.available_height());
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new("G")
-                                    .size(22.0)
-                                    .strong()
-                                    .color(theme::ACCENT),
-                            );
-                            ui.add_space(16.0);
-                            if theme::rail_button(
-                                ui,
-                                "All vaults",
-                                "All",
-                                selected_vault.is_none(),
-                            )
-                            .clicked()
-                            {
-                                actions.push(Action::SelectAllVaults);
+            ui.vertical(|ui| {
+                // —— Top bar ——
+                theme::top_bar_frame().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("Griphook")
+                                .size(16.0)
+                                .strong()
+                                .color(theme::INK),
+                        );
+                        ui.add_space(8.0);
+                        if theme::tab_chip(ui, "All vaults", selected_vault.is_none()).clicked() {
+                            actions.push(Action::SelectAllVaults);
+                        }
+                        for (id, name, _) in &profile_vaults {
+                            if theme::tab_chip(ui, name, selected_vault == Some(*id)).clicked() {
+                                actions.push(Action::SelectVault(*id));
                             }
-                            for (id, name, _) in &profile_vaults {
-                                let label: String = name.chars().take(3).collect();
-                                let selected = selected_vault == Some(*id);
-                                if theme::rail_button(ui, name, &label, selected).clicked() {
-                                    actions.push(Action::SelectVault(*id));
-                                }
+                        }
+                        if theme::ghost_button(ui, "+ Vault").clicked() {
+                            actions.push(Action::ToggleAddVault);
+                        }
+                        if let Some(vid) = selected_vault {
+                            if theme::ghost_button(ui, "Rename").clicked() {
+                                let name = profile_vaults
+                                    .iter()
+                                    .find(|(id, _, _)| *id == vid)
+                                    .map(|(_, n, _)| n.clone())
+                                    .unwrap_or_default();
+                                actions.push(Action::BeginRename(vid, name));
                             }
-                            ui.add_space(ui.available_height().max(24.0) - 100.0);
-                            if theme::rail_button(ui, "Change passphrase", "Key", false).clicked()
-                            {
-                                actions.push(Action::OpenChangePass);
+                            if theme::ghost_button(ui, "Delete vault").clicked() {
+                                actions.push(Action::ConfirmDeleteVault(vid));
                             }
-                            if theme::rail_button(ui, "Lock", "Lock", false).clicked() {
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::secondary_button(ui, "Lock").clicked() {
                                 actions.push(Action::Lock);
                             }
+                            if theme::ghost_button(ui, "Passphrase").clicked() {
+                                actions.push(Action::OpenChangePass);
+                            }
+                            let te = ui.add(
+                                TextEdit::singleline(&mut query)
+                                    .hint_text("Search titles…")
+                                    .desired_width(160.0),
+                            );
+                            if te.changed() {
+                                actions.push(Action::SetQuery(query.clone()));
+                            }
                         });
                     });
-
-                    // —— Main canvas ——
-                    ui.vertical(|ui| {
-                        ui.set_min_width(ui.available_width().max(280.0) - 340.0);
-                        ui.add_space(12.0);
+                    if self.show_add_vault {
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(ui.available_width() - 12.0);
-
-                                theme::card_frame().show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            let heading = match selected_vault {
-                                                Some(vid) => profile_vaults
-                                                    .iter()
-                                                    .find(|(id, _, _)| *id == vid)
-                                                    .map(|(_, n, _)| n.as_str())
-                                                    .unwrap_or("Vault"),
-                                                None => "All vaults",
-                                            };
-                                            ui.label(theme::title(heading));
-                                            ui.label(theme::meta(
-                                                "Local encrypted vault · human session only",
-                                            ));
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    TextEdit::singleline(&mut query)
-                                                        .hint_text("Search")
-                                                        .desired_width(180.0),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    if query
-                                        != self
-                                            .session
-                                            .as_ref()
-                                            .map(|s| s.query.clone())
-                                            .unwrap_or_default()
-                                    {
-                                        actions.push(Action::SetQuery(query.clone()));
-                                    }
-                                    if let Some(status) = &status {
-                                        ui.add_space(6.0);
-                                        ui.label(theme::warn_text(status.clone()));
-                                    }
-                                    if let Some(err) = &self.error {
-                                        ui.add_space(4.0);
-                                        ui.label(theme::error_text(err.clone()));
-                                    }
-                                });
-
-                                ui.add_space(12.0);
-                                ui.horizontal(|ui| {
-                                    theme::metric_chip(
-                                        ui,
-                                        &profile_vaults.len().to_string(),
-                                        "Vaults",
-                                    );
-                                    theme::metric_chip(ui, &total_items.to_string(), "Items");
-                                    theme::metric_chip(
-                                        ui,
-                                        &hits.len().to_string(),
-                                        "In this view",
-                                    );
-                                });
-
-                                ui.add_space(12.0);
-                                theme::card_frame().show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        egui::ComboBox::from_id_salt("new_cat")
-                                            .selected_text(self.new_item_category.label())
-                                            .show_ui(ui, |ui| {
-                                                for c in Category::all() {
-                                                    ui.selectable_value(
-                                                        &mut self.new_item_category,
-                                                        c,
-                                                        c.label(),
-                                                    );
-                                                }
-                                            });
-                                        ui.add(
-                                            TextEdit::singleline(&mut self.new_item_title)
-                                                .hint_text("New item title")
-                                                .desired_width(160.0),
-                                        );
-                                        if theme::primary_button(ui, "New item").clicked() {
-                                            actions.push(Action::NewItem);
-                                        }
-                                    });
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut self.new_vault_name)
-                                                .hint_text("New vault name")
-                                                .desired_width(160.0),
-                                        );
-                                        if theme::inverse_button(ui, "Add vault").clicked() {
-                                            actions.push(Action::AddVault(
-                                                self.new_vault_name.clone(),
-                                            ));
-                                        }
-                                        if let Some(vid) = selected_vault {
-                                            if theme::ghost_button(ui, "Rename").clicked() {
-                                                let name = profile_vaults
-                                                    .iter()
-                                                    .find(|(id, _, _)| *id == vid)
-                                                    .map(|(_, n, _)| n.clone())
-                                                    .unwrap_or_default();
-                                                actions.push(Action::BeginRename(vid, name));
-                                            }
-                                            if theme::ghost_button(ui, "Delete vault").clicked() {
-                                                actions.push(Action::ConfirmDeleteVault(vid));
-                                            }
-                                        }
-                                    });
-                                });
-
-                                ui.add_space(12.0);
-                                ui.label(theme::section("Items"));
-                                ui.add_space(6.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("item_list")
-                                    .max_height(ui.available_height() - 12.0)
-                                    .show(ui, |ui| {
-                                        if hits.is_empty() {
-                                            theme::card_frame().show(ui, |ui| {
-                                                ui.label(theme::body("No items yet"));
-                                                ui.label(theme::meta(
-                                                    "Create an item or pick another vault.",
-                                                ));
-                                            });
-                                        } else {
-                                            for h in &hits {
-                                                let selected = selected_item == Some(h.item_id);
-                                                let subtitle = format!(
-                                                    "{} · {} · {}",
-                                                    h.category.label(),
-                                                    h.vault_name,
-                                                    h.short_id
-                                                );
-                                                if theme::list_card(
-                                                    ui,
-                                                    selected,
-                                                    &h.title,
-                                                    &subtitle,
-                                                )
-                                                .clicked()
-                                                {
-                                                    actions.push(Action::SelectItem(h.item_id));
-                                                }
-                                                ui.add_space(8.0);
-                                            }
-                                        }
-                                    });
-                            });
+                            ui.add(
+                                TextEdit::singleline(&mut self.new_vault_name)
+                                    .hint_text("New vault name")
+                                    .desired_width(200.0),
+                            );
+                            if theme::primary_button(ui, "Add").clicked() {
+                                actions.push(Action::AddVault(self.new_vault_name.clone()));
+                            }
+                            if theme::ghost_button(ui, "Cancel").clicked() {
+                                actions.push(Action::ToggleAddVault);
+                            }
                         });
+                    }
+                    if let Some(status) = &status {
+                        ui.add_space(4.0);
+                        ui.label(theme::warn_text(status.clone()));
+                    }
+                    if let Some(err) = &self.error {
+                        ui.add_space(4.0);
+                        ui.label(theme::error_text(err.clone()));
+                    }
+                });
+
+                // —— Split ——
+                ui.horizontal_top(|ui| {
+                    let total_w = ui.available_width();
+                    let list_w = (total_w * 0.38).clamp(240.0, 420.0);
+
+                    theme::list_pane_frame().show(ui, |ui| {
+                        ui.set_width(list_w);
+                        ui.set_min_height(ui.available_height());
+                        ui.horizontal(|ui| {
+                            ui.label(theme::meta(format!("{} items", hits.len())));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |_| {});
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("new_cat")
+                                .selected_text(self.new_item_category.label())
+                                .show_ui(ui, |ui| {
+                                    for c in Category::all() {
+                                        ui.selectable_value(
+                                            &mut self.new_item_category,
+                                            c,
+                                            c.label(),
+                                        );
+                                    }
+                                });
+                            ui.add(
+                                TextEdit::singleline(&mut self.new_item_title)
+                                    .hint_text("Title")
+                                    .desired_width(100.0),
+                            );
+                            if theme::primary_button(ui, "New").clicked() {
+                                actions.push(Action::NewItem);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("item_list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if hits.is_empty() {
+                                    ui.label(theme::body("No items"));
+                                    ui.label(theme::meta(
+                                        "Create one above, or pick another vault tab.",
+                                    ));
+                                } else {
+                                    for h in &hits {
+                                        let selected = selected_item == Some(h.item_id);
+                                        let subtitle = format!(
+                                            "{} · {} · {}",
+                                            h.category.label(),
+                                            h.vault_name,
+                                            h.short_id
+                                        );
+                                        if theme::list_row(ui, selected, &h.title, &subtitle)
+                                            .clicked()
+                                        {
+                                            actions.push(Action::SelectItem(h.item_id));
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                }
+                            });
                     });
 
-                    // —— Detail ——
-                    theme::detail_frame().show(ui, |ui| {
-                        ui.set_width(340.0);
+                    theme::detail_pane_frame().show(ui, |ui| {
+                        ui.set_min_width((total_w - list_w - 8.0).max(280.0));
                         ui.set_min_height(ui.available_height());
                         if self.draft.is_some() {
                             self.ui_editor(ui, clocks);
@@ -547,10 +484,10 @@ impl GriphookApp {
                         {
                             self.ui_item_view(ui, item_id, clocks);
                         } else {
-                            ui.add_space(40.0);
-                            ui.label(theme::section("Detail"));
+                            ui.add_space(24.0);
+                            ui.label(theme::section("Select an item"));
                             ui.label(theme::meta(
-                                "Select an item to view fields. Secrets stay masked until Reveal.",
+                                "Choose a row on the left. Secrets stay masked until Reveal.",
                             ));
                         }
                     });
@@ -577,6 +514,7 @@ impl GriphookApp {
                         match s.add_vault(&name) {
                             Ok(()) => {
                                 self.new_vault_name.clear();
+                                self.show_add_vault = false;
                                 self.error = None;
                             }
                             Err(e) => self.error = Some(Self::map_err(e)),
@@ -606,7 +544,8 @@ impl GriphookApp {
                         Some(v) => Some(v),
                         None if profile_vaults.len() == 1 => Some(profile_vaults[0].0),
                         None => {
-                            self.error = Some("Select a vault before creating an item".into());
+                            self.error =
+                                Some("Select a vault tab before creating an item".into());
                             None
                         }
                     };
@@ -649,9 +588,19 @@ impl GriphookApp {
                 Action::OpenChangePass => {
                     self.change_pass_open = true;
                 }
+                Action::ToggleAddVault => {
+                    self.show_add_vault = !self.show_add_vault;
+                    if !self.show_add_vault {
+                        self.new_vault_name.clear();
+                    }
+                }
             }
         }
 
+        self.ui_dialogs(ui);
+    }
+
+    fn ui_dialogs(&mut self, ui: &mut Ui) {
         if let Some(vid) = self.confirm_delete_vault {
             let mut close = false;
             let mut do_delete = false;
@@ -701,7 +650,10 @@ impl GriphookApp {
             if do_delete {
                 if let Some(session) = self.session.as_mut() {
                     match session.delete_item(iid) {
-                        Ok(()) => self.error = None,
+                        Ok(()) => {
+                            self.error = None;
+                            self.draft = None;
+                        }
                         Err(e) => self.error = Some(Self::map_err(e)),
                     }
                 }
@@ -762,7 +714,7 @@ impl GriphookApp {
                 .show(ui.ctx(), |ui| {
                     ui.label(theme::body("Choose destination vault"));
                     for (vid, name) in &vaults {
-                        if theme::inverse_button(ui, name).clicked() {
+                        if theme::secondary_button(ui, name).clicked() {
                             dest = Some(*vid);
                         }
                     }
@@ -855,7 +807,6 @@ impl GriphookApp {
             item.category.label(),
             vault_name
         )));
-        ui.add_space(10.0);
 
         let mut edit = false;
         let mut move_it = false;
@@ -863,11 +814,12 @@ impl GriphookApp {
         let mut hide = false;
         let mut reveal: Option<Uuid> = None;
 
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if theme::primary_button(ui, "Edit").clicked() {
                 edit = true;
             }
-            if theme::inverse_button(ui, "Move").clicked() {
+            if theme::secondary_button(ui, "Move").clicked() {
                 move_it = true;
             }
             if theme::ghost_button(ui, "Delete").clicked() {
@@ -875,10 +827,10 @@ impl GriphookApp {
             }
         });
         ui.add_space(12.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("item_view").show(ui, |ui| {
             for field in &item.fields {
                 theme::nested_frame().show(ui, |ui| {
-                    ui.label(egui::RichText::new(&field.label).strong().color(theme::INK));
+                    ui.label(egui::RichText::new(&field.label).size(12.0).color(theme::INK_MUTED));
                     if field.kind.is_concealed() {
                         let revealing = revealing_field == Some(field.id);
                         if revealing {
@@ -971,9 +923,14 @@ impl GriphookApp {
         let mut remove_field: Option<Uuid> = None;
         let mut paste_target: Option<usize> = None;
 
+        ui.add_space(8.0);
         for (idx, field) in draft.item.fields.iter_mut().enumerate() {
             theme::nested_frame().show(ui, |ui| {
-                ui.label(egui::RichText::new(&field.label).strong().color(theme::INK));
+                ui.label(
+                    egui::RichText::new(&field.label)
+                        .size(12.0)
+                        .color(theme::INK_MUTED),
+                );
                 let editing = draft.editing_secret.contains(&field.id);
                 if field.kind.is_concealed() && !editing {
                     let revealing = revealing_field == Some(field.id);
@@ -1067,10 +1024,6 @@ impl GriphookApp {
             ui.add_space(6.0);
         }
 
-        // Fix concealed single-line edit: password_edit needs &mut String on SecretString
-        // The branch above called password_edit incorrectly — repaired below after loop via
-        // re-read pattern is hard; SecretString should expose as_mut_string. Check model.
-
         if let Some(id) = start_edit {
             if let Some(d) = self.draft.as_mut() {
                 d.editing_secret.push(id);
@@ -1128,8 +1081,8 @@ impl GriphookApp {
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut draft.new_custom_label)
-                        .hint_text("Custom field label")
-                        .desired_width(140.0),
+                        .hint_text("Custom field")
+                        .desired_width(120.0),
                 );
                 egui::ComboBox::from_id_salt("custom_kind")
                     .selected_text(format!("{:?}", draft.new_custom_kind))
@@ -1209,8 +1162,8 @@ fn zeroize_string(s: &mut String) {
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([880.0, 560.0])
+            .with_inner_size([1040.0, 700.0])
+            .with_min_inner_size([800.0, 520.0])
             .with_title("Griphook"),
         clipboard_shortcuts: false,
         ..Default::default()

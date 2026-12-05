@@ -1,180 +1,127 @@
 # Griphook design system
 
-Visual language for the human-only vault UI. Inspired by the lime fitness-dashboard mock (three-column shell, black rail, light canvas, white cards). **Stack for this generation: `eframe` / `egui` only.** [gpui-kit](https://github.com/longbridge/gpui-kit) is a future option if the security surface is re-approved; do not pull AccessKit, JS shell, or network-capable kit features without an explicit plan change.
+Simpler human-only vault UI on **`eframe` / `egui`**. Stack and security rules follow the approved vault plan. Visual language: **dark shell + lime accent**, **vault tabs + master–detail**.
 
 ## Goals
 
-- Feel modern, calm, and product-like without looking like a generic dark IDE theme.
-- Keep every security rule from the vault plan: no agent surfaces, no clipboard shortcuts, no copy-out of secrets, masked fields, lock on focus loss / idle, zeroizing buffers.
-- Map vault concepts onto the mock’s layout grammar (rail → vaults, canvas → browse, right rail → detail).
+- Clear navigation: full vault names, obvious selection, Lock always visible.
+- Calm density: no decorative metric chips, neon page frame, or icon-only rail.
+- Keep every security rule: no agent surfaces, no clipboard shortcuts, no copy-out of secrets, masked fields, lock on focus loss / idle, zeroizing buffers.
 
 ## Non-goals
 
-- Fitness metrics, charts, video, payments, or social “trending” content.
-- Migrating to GPUI / gpui-kit in this pass.
-- Enabling egui accessibility bridges or persistence.
+- Fitness/dashboard chrome, charts, video, social modules.
+- GPUI / gpui-kit / web vault UI in this generation.
+- In-app auto-update or outbound network (see [docs/update-delivery.md](docs/update-delivery.md)).
 
-## Layout
+## Information architecture
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│  outer lime frame (window chrome / page background)          │
-│  ┌────┬─────────────────────────────┬──────────────────────┐ │
-│  │Rail│  Main canvas (light gray)   │ Detail (white/soft)  │ │
-│  │blk │  header card + search       │ selected item / edit │ │
-│  │    │  metric chips (categories)  │ fields as mini-cards │ │
-│  │    │  item list cards            │ actions              │ │
-│  └────┴─────────────────────────────┴──────────────────────┘ │
-└──────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────┐
+│ Griphook   [All] [Personal] [Work] [+]   Search    ⋯  Lock │
+├──────────────────────┬──────────────────────────────────────┤
+│ Items          [New] │  Item title · category · vault       │
+│ · GitHub             │  [Edit] [Move] [Delete]              │
+│ · Deploy token       │  ┌ field cards ──────────────────┐   │
+│ · …                  │  │ label / value or •••• Reveal  │   │
+│                      │  └───────────────────────────────┘   │
+└──────────────────────┴──────────────────────────────────────┘
 ```
 
-| Region | Width | Role in Griphook |
-|--------|-------|------------------|
-| **Rail** | 72–88 px | Brand mark, vault filter icons / short labels, Lock, Change passphrase |
-| **Main** | flex | Greeting/status header, search, new-item row, scrollable item cards |
-| **Detail** | 320–400 px | Selected item view or editor; empty state when nothing selected |
-| **Auth screens** | centered card | Setup / Unlock / Fatal on the lime page background |
+| Region | Role |
+|--------|------|
+| **Top bar** | Brand, vault tabs (full names), add vault, title search, change-passphrase entry, **Lock** |
+| **List** | Filtered items; New item (category + title); empty state |
+| **Detail** | Selected item view **or** editor (replaces view; not a third column) |
+| **Auth** | Centered card on dark page: Setup / Unlock / Fatal |
 
-Rounded outer content inset (~16–24 px) so the lime page peeks around the shell like the mock’s floating window.
+### Vault tabs
 
-## Color tokens
+- Always show **All vaults** plus each vault’s full name.
+- Selected tab: lime fill + dark text.
+- Inactive: muted text; hover slightly brighter.
+- **+** or “Add vault” opens inline name field or small dialog (same validation as today).
+- Rename / delete vault: available when a single vault tab is selected (not on All), via secondary controls near the tab row or detail empty state—not buried in a 3-letter rail.
+
+### List
+
+- Row: title (strong), meta `Category · Vault · short id`.
+- Selected row: lime border or lime-tinted background.
+- Search: case-insensitive **title only** (unchanged).
+- **New item**: category combo + title + primary button. If tab is All vaults and more than one vault exists, require choosing a vault (error or small picker)—do not invent a destination.
+
+### Detail / editor
+
+- View: title, category · vault, Edit / Move / Delete, field cards.
+- Concealed: fixed `••••••••`; Reveal / Hide; 15s TTL; non-selectable text.
+- Editor replaces the detail pane; Save / Cancel; Paste on item fields only; Edit value for secrets.
+
+## Color tokens (dark + lime)
 
 | Token | Hex (approx) | Use |
 |-------|----------------|-----|
-| `page` | `#C8F042` | Window / outer background |
-| `rail` | `#141414` | Left navigation |
-| `rail_icon` | `#F5F5F5` | Inactive rail glyphs/text |
-| `rail_active_bg` | `#C8F042` | Selected rail control |
-| `rail_active_fg` | `#141414` | Text/icon on active rail control |
-| `canvas` | `#EFEFEF` | Main column background |
-| `surface` | `#FFFFFF` | Cards, detail panel, auth card |
-| `surface_muted` | `#F7F7F7` | Nested field rows |
-| `ink` | `#1A1A1A` | Primary text |
-| `ink_muted` | `#6B6B6B` | Secondary labels, hints |
-| `accent` | `#C8F042` | Primary buttons, selection ring, chips |
+| `page` | `#141414` | Window / panel fill |
+| `surface` | `#1C1C1C` | Cards, list rows, fields |
+| `surface_raised` | `#242424` | Top bar, slightly elevated |
+| `border` | `#2A2A2A` | Dividers, hairlines |
+| `ink` | `#F0F0F0` | Primary text |
+| `ink_muted` | `#8A8A8A` | Meta, hints |
+| `accent` | `#C8F042` | Selected tab, primary buttons, selection |
 | `accent_deep` | `#9BC41A` | Hover / pressed accent |
+| `on_accent` | `#141414` | Text on lime |
 | `danger` | `#E24A4A` | Errors, destructive confirm |
-| `warn` | `#C9A227` | Durability / soft warnings |
-| `shadow` | black @ 8–12% | Card elevation (soft, large blur) |
-
-No pure neon gradients. Lime is flat and confident; charts/images from the mock are **not** carried over.
+| `warn` | `#C9A227` | Soft durability warnings |
 
 ## Typography
 
-| Role | Size (egui points) | Weight | Color |
-|------|--------------------|--------|-------|
-| App / greeting title | 22–26 | strong | `ink` |
-| Section title | 16–18 | strong | `ink` |
+| Role | Size (egui) | Weight | Color |
+|------|-------------|--------|-------|
+| App title | 16–18 | strong | `ink` |
+| Item title | 18–20 | strong | `ink` |
 | Body | 14 | regular | `ink` |
-| Meta / caption | 12 | regular | `ink_muted` |
-| Metric value | 22–24 | strong | `ink` |
-| Metric label | 12 | regular | `ink_muted` |
-| Rail label | 11 | regular | `rail_icon` / `rail_active_fg` |
-
-Prefer the default egui font stack (no bundled web fonts required). Avoid monospaced display of secrets except when a revealed multiline value benefits from wrapping, not mono.
+| Meta | 12 | regular | `ink_muted` |
+| Tab label | 13–14 | strong when selected | `on_accent` / `ink_muted` |
 
 ## Components
 
-### Card
-
-- Fill `surface`, corner radius **16**, internal padding **16–20**.
-- Soft shadow; 1 px hairline optional (`ink` @ 6%) if shadow is weak on macOS.
-- Used for: header, item rows, detail body, auth panel, metric chips.
-
-### Primary button
-
-- Fill `accent`, text `ink`, radius **12**, horizontal padding generous.
-- Labels: “Unlock”, “Create profile”, “Save”, “Upgrade”-style CTAs → “New item”, “Pay Now” analogue → confirm actions that are constructive.
-
-### Secondary / inverse button
-
-- Fill `rail` (`ink`), text white or `surface`, radius **12**.
-- Labels: “Lock”, “Change”, “View”, “Cancel” where emphasis is structural not destructive.
-
-### Ghost / text button
-
-- Transparent, `ink_muted`; hover → `ink`.
-- “Reveal”, “Hide”, “Paste”, “Edit value” (security-sensitive; never look like copy-out).
-
-### Rail control
-
-- 40×40 hit target, radius **12**.
-- Selected: `rail_active_bg` + `rail_active_fg`.
-- Unselected: transparent + `rail_icon`.
-
-### Text fields
-
-- On `surface_muted` or white inset, radius **10**, no flashy focus ring beyond thin `accent` border.
-- Passphrase and concealed editors: `TextEdit::password(true)`; clear undoer after paint.
-- Explicit **Paste** only on item fields (not passphrases).
-
-### Metric chip
-
-- Compact card: large number or short code + caption.
-- Griphook mapping: vault count, item count, locked/unlocked is not shown as a secret; chips are **category shortcuts** or counts only (never secret material).
-
-### List item card
-
-- Title (`ink`, strong), meta line `Category · Vault · short id` (`ink_muted`).
-- Selected: left accent bar or light `accent` wash at 20% opacity.
-- Click selects; does not reveal field values.
-
-### Detail panel
-
-- Title + category + vault name.
-- Each field in a nested mini-card: label strong; value masked or plain per kind.
-- Actions row: Edit / Move / Delete (Delete opens confirm; destructive styling on confirm only).
+- **Primary button:** lime fill, `on_accent` text, radius ~10.
+- **Secondary:** dark raised fill or border, `ink` text (Lock, Move).
+- **Ghost:** transparent, muted text (Reveal, Paste, Cancel).
+- **Danger:** `danger` fill or text for confirm delete only.
+- **Field card:** `surface`, radius ~10, label muted, value ink.
+- **Dialogs:** same dark surfaces; no neon outer frame.
 
 ## Screens
 
 ### Setup / Unlock / Fatal
 
-- Full `page` background.
-- Centered `surface` card (~400 px wide): logo mark (simple “G” or wordmark), title, short trust copy (separate-account warning on setup only), fields, primary CTA, error in `danger`.
+Dark full window; one centered surface card (~400px). Setup keeps separate-account warning. Primary CTA lime.
 
-### Main (unlocked)
+### Main
 
-1. **Rail:** All vaults, each vault (truncated name or initial), spacer, Lock, passphrase gear.
-2. **Header card:** “Vaults” / greeting-style title, optional status/warn line, search field on the right.
-3. **Toolbar card or row:** category combo, title field, primary “New item”.
-4. **Item list:** scroll of list item cards (or empty state “No items”).
-5. **Detail:** empty illustration text, item view, or editor.
+Top bar + split. Change passphrase is a focused panel or modal from the top bar (not a permanent third column).
 
-### Dialogs
+## Security presentation (unchanged)
 
-- egui windows styled with white surface; primary/secondary buttons per tokens.
-- Confirm delete: danger primary only on the destructive button.
+- No copy buttons; avoid selectable secret text.
+- Mask until Reveal; single-field reveal TTL 15s.
+- Focus loss / idle lock clears buffers and widget memory.
+- Clipboard: owner Paste into item fields only via button + `arboard` get_text.
+- `clipboard_shortcuts = false`; no a11y bridge / persistence features.
 
-## Motion & feedback
+## Implementation map
 
-- No decorative animation required.
-- Lock and reveal timers stay logic-driven (session clocks); UI only requests repaint by deadline.
-- Errors are inline text, not toasts that linger with secret context.
-
-## Security presentation rules (unchanged)
-
-- No copy buttons; no selectable revealed secret text where avoidable (`Label::selectable(false)`).
-- Mask fixed `••••••••` until Reveal; single-field reveal TTL 15s.
-- Focus loss / idle lock clears UI buffers and widget memory.
-- Clipboard: owner-initiated Paste into item fields only via button + `arboard` get_text.
-
-## Implementation map (egui)
-
-| Module | Responsibility |
-|--------|----------------|
-| `src/theme.rs` | Color constants, `apply_style(ctx)`, card frame helper, button helpers |
-| `src/ui.rs` | Screens composed with theme helpers; behavior unchanged |
+| Module | Role |
+|--------|------|
+| `src/theme.rs` | Dark tokens, frames, buttons, tab chip helper |
+| `src/ui.rs` | Tabs shell, list \| detail, auth cards |
 | `DESIGN.md` | This document |
+| `docs/update-delivery.md` | Update/patch options (explore only) |
 
-## Future: gpui-kit
+## Decisions log
 
-If adopted later:
-
-- Re-express tokens as a gpui-kit / gpui-component theme.
-- Re-validate: AccessKit surface, asset loading, no outbound network, no extension runtime (`gpui-shell` off).
-- Keep session/crypto/store boundaries identical; only replace the view layer.
-
-## Reference
-
-- Mood board: lime fitness dashboard (black rail, gray canvas, white cards, lime CTAs) — structure and color only.
-- Product constraints: Griphook vault plan (human-only, sealed profile, lockable UI).
+| Date | Decision |
+|------|----------|
+| 2026-03 | Drop fitness dashboard chrome (neon page, metric chips, icon rail). |
+| 2026-03 | Nav = vault tabs + master–detail; tone = dark + lime; egui restructure only. |
+| 2026-03 | Auto-update / web UI: document only; no network in app. |
