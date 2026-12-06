@@ -254,6 +254,8 @@ Deliver under `skills/` or docs:
 
 Name (working): **griphook-resolve** skill.
 
+Socket path (macOS): `~/.griphook/broker.sock` (mode `0600`), newline-terminated JSON.
+
 ---
 
 ## 11. Store / crypto interaction
@@ -269,9 +271,9 @@ Name (working): **griphook-resolve** skill.
 | Phase | Deliverable | Exit criteria |
 |-------|-------------|---------------|
 | **P0** | This spec + architecture doc update + skill draft (docs only) | Reviewed |
-| **P1a** | Client registration UI + persisted clients; Copy ref on fields | Manual test |
-| **P1b** | Unix socket broker: ping, request_run, approval UI, RAM grants, runner | Integration test with synthetic client |
-| **P1c** | Audit log; lock clears grants; skill pack wired | Demo: npm test with GH_TOKEN_REF |
+| **P1a** | Client registration UI + persisted clients; Copy ref on fields | **Done** |
+| **P1b** | Unix socket broker: ping, request_run, approval UI, RAM grants, runner | **Done** (vault_broker_* tests) |
+| **P1c** | Audit log polish; lock clears grants; skill pack wired | Demo: npm test with GH_TOKEN_REF |
 | **P2** | Peer path checks, rate-limit approval spam, client signing, fuzz protocol | Hardening notes |
 
 **Implementation must not start P1 until this file is accepted as the working spec** (this revision is the approved design from product conversation 2026-12-06).

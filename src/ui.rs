@@ -3,6 +3,7 @@
 use eframe::egui::{self, TextEdit, Ui};
 use uuid::Uuid;
 
+use crate::broker::{Broker, Decision};
 use crate::clients::field_ref;
 use crate::model::{
     ensure_custom_field, remove_custom_field, Category, FieldKind, Item, SecretString,
@@ -57,6 +58,8 @@ pub struct GriphookApp {
     new_client_name: String,
     new_client_path: String,
     clients_error: Option<String>,
+    broker: Option<Broker>,
+    broker_warning: Option<String>,
 }
 
 impl GriphookApp {
@@ -88,6 +91,8 @@ impl GriphookApp {
             new_client_name: String::new(),
             new_client_path: String::new(),
             clients_error: None,
+            broker: None,
+            broker_warning: None,
         };
         match ProfileStore::open_default() {
             Ok(store) => {
@@ -96,6 +101,12 @@ impl GriphookApp {
                     Ok(true) => app.screen = Screen::Unlock,
                     Ok(false) => app.screen = Screen::Setup,
                     Err(e) => app.screen = Screen::Fatal(e.to_string()),
+                }
+                match Broker::start(&session.store, session.clients.clone()) {
+                    Ok(b) => app.broker = Some(b),
+                    Err(e) => {
+                        app.broker_warning = Some(format!("Broker offline: {e}"));
+                    }
                 }
                 app.session = Some(session);
             }
@@ -116,6 +127,29 @@ impl GriphookApp {
         zeroize_string(&mut self.change_confirm);
         self.draft = None;
         self.change_pass_open = false;
+        self.broker_on_lock();
+    }
+
+    fn broker_on_lock(&mut self) {
+        if let Some(b) = &self.broker {
+            b.lock_down();
+        }
+    }
+
+    fn broker_on_unlock(&mut self) {
+        let Some(b) = &self.broker else { return };
+        let Some(s) = &self.session else { return };
+        let Some(u) = &s.unlocked else { return };
+        b.set_clients(s.clients.clone());
+        b.set_unlocked_profile(u.profile.clone());
+    }
+
+    fn broker_refresh_profile(&mut self) {
+        let Some(b) = &self.broker else { return };
+        let Some(s) = &self.session else { return };
+        let Some(u) = &s.unlocked else { return };
+        b.refresh_profile(u.profile.clone());
+        b.set_clients(s.clients.clone());
     }
 
     fn clear_widget_memory(ctx: &egui::Context) {
@@ -180,6 +214,10 @@ impl eframe::App for GriphookApp {
         if let Some(d) = deadline {
             ctx.request_repaint_after(d);
         }
+        // Poll broker approvals while unlocked.
+        if matches!(self.screen, Screen::Main) && self.broker.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -241,6 +279,7 @@ impl GriphookApp {
                             zeroize_string(&mut self.setup_confirm);
                             self.error = None;
                             self.screen = Screen::Main;
+                            self.broker_on_unlock();
                         }
                         Err(e) => self.error = Some(Self::map_err(e)),
                     }
@@ -276,6 +315,7 @@ impl GriphookApp {
                         zeroize_string(&mut self.unlock_pass);
                         self.error = None;
                         self.screen = Screen::Main;
+                        self.broker_on_unlock();
                     }
                     Err(e) => self.error = Some(Self::map_err(e)),
                 }
@@ -637,9 +677,77 @@ impl GriphookApp {
         if self.show_clients {
             self.ui_clients(ui);
         }
+        self.ui_approvals(ui);
         self.ui_dialogs(ui);
     }
 
+
+
+    fn ui_approvals(&mut self, ui: &mut Ui) {
+        let Some(broker) = &self.broker else { return };
+        let pending = broker.pending_approvals();
+        if pending.is_empty() {
+            return;
+        }
+        let mut decisions: Vec<(uuid::Uuid, Decision)> = Vec::new();
+        egui::Window::new("Broker approval")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(480.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(theme::meta(
+                    "A registered client wants to run a command with vault refs. Secrets stay in Griphook.",
+                ));
+                if let Some(w) = &self.broker_warning {
+                    ui.label(theme::warn_text(w.clone()));
+                }
+                for p in &pending {
+                    theme::nested_frame().show(ui, |ui| {
+                        ui.label(theme::section(format!("Client: {}", p.client_name)));
+                        ui.label(theme::meta(format!("cwd {}", p.cwd)));
+                        ui.label(theme::meta(format!("cmd {}", p.command.join(" "))));
+                        for b in &p.bindings {
+                            ui.label(theme::meta(format!(
+                                "{} ← {} / {} ({})",
+                                b.env, b.item_title, b.field_label, b.ref_str
+                            )));
+                        }
+                        ui.horizontal(|ui| {
+                            if theme::danger_button(ui, "Deny").clicked() {
+                                decisions.push((p.request_id, Decision::Deny));
+                            }
+                            if theme::secondary_button(ui, "Once").clicked() {
+                                decisions.push((p.request_id, Decision::AllowOnce));
+                            }
+                            if theme::ghost_button(ui, "5 min").clicked() {
+                                decisions.push((
+                                    p.request_id,
+                                    Decision::AllowTtl(std::time::Duration::from_secs(300)),
+                                ));
+                            }
+                            if theme::ghost_button(ui, "15 min").clicked() {
+                                decisions.push((
+                                    p.request_id,
+                                    Decision::AllowTtl(std::time::Duration::from_secs(900)),
+                                ));
+                            }
+                            if theme::primary_button(ui, "60 min").clicked() {
+                                decisions.push((
+                                    p.request_id,
+                                    Decision::AllowTtl(std::time::Duration::from_secs(3600)),
+                                ));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                }
+            });
+        if let Some(b) = &self.broker {
+            for (id, d) in decisions {
+                b.decide(id, d);
+            }
+        }
+    }
 
     fn ui_clients(&mut self, ui: &mut Ui) {
         let mut close = false;
@@ -729,6 +837,9 @@ impl GriphookApp {
                             self.new_client_path.clear();
                             self.clients_error = None;
                             s.status = Some(format!("Registered client {id}"));
+                            if let Some(b) = &self.broker {
+                                b.set_clients(s.clients.clone());
+                            }
                         }
                     }
                     Err(e) => self.clients_error = Some(e.to_string()),
@@ -1300,6 +1411,7 @@ impl GriphookApp {
                             Ok(()) => {
                                 session.selected_item = Some(d.item.id);
                                 self.error = None;
+                                self.broker_refresh_profile();
                             }
                             Err(e) => {
                                 self.error = Some(Self::map_err(e));

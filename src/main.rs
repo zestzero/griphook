@@ -1,5 +1,6 @@
-//! Griphook: local password manager + permissioned broker (P1a: clients + refs).
+//! Griphook: local password manager + permissioned broker.
 
+mod broker;
 mod clients;
 mod crypto;
 mod model;
