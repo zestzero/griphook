@@ -8,13 +8,14 @@ Data lives under `~/.griphook` (effective UID home), sealed with Argon2id and XC
 
 ## Status
 
-Apple Silicon macOS first. Lost passphrase cannot be recovered. Broker phases are designed; implement per that spec.
+Apple Silicon macOS first. Lost passphrase cannot be recovered. Broker **P1a–P1c** shipped (clients, socket, audit, skill pack).
 
 ## Documentation
 
 - [Broker design](docs/broker-design.md) — permissioned refs, clients, grants, runner
+- [Skill: griphook-resolve](skills/griphook-resolve/SKILL.md) — agent/skill contract + `request_run.sh`
 - [Architecture & agent boundary](docs/architecture-and-agent-boundary.md)
-- [Design system](DESIGN.md) — UI (dark + lime, tabs, master–detail)
+- [Design system](DESIGN.md) — UI (dark + lime, three-column)
 - [Update delivery](docs/update-delivery.md) — patch options (explore)
 - [Development setup](docs/development-setup.md)
 

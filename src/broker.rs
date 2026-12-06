@@ -25,6 +25,7 @@ use crate::model::Profile;
 use crate::store::ProfileStore;
 
 const SOCK_NAME: &str = "broker.sock";
+const AUDIT_NAME: &str = "audit.log";
 const MAX_MSG: usize = 256 * 1024;
 const APPROVAL_WAIT: Duration = Duration::from_secs(300);
 const DEFAULT_TIMEOUT_MS: u64 = 600_000;
@@ -191,6 +192,8 @@ impl Broker {
 
     pub fn lock_down(&self) {
         if let Ok(mut g) = self.state.lock() {
+            let n = g.grants.len();
+            let dir = g.profile_dir.clone();
             g.unlocked = false;
             g.profile = None;
             g.grants.clear();
@@ -199,6 +202,12 @@ impl Broker {
                 let _ = w.tx.send(Decision::Deny);
             }
             g.pending.clear();
+            drop(g);
+            audit_append(
+                &dir,
+                "lock",
+                &[("grants_cleared", n.to_string())],
+            );
         }
     }
 
@@ -616,6 +625,15 @@ fn handle_request_run(
                     g.pending.retain(|p| p.request_id != request_id);
                     g.waiters.retain(|w| w.request_id != request_id);
                 }
+                audit_append(
+                    &profile_dir,
+                    "denied",
+                    &[
+                        ("request_id", request_id.to_string()),
+                        ("client_id", client_id.to_string()),
+                        ("reason", "approval_timeout".into()),
+                    ],
+                );
                 return BrokerResponse {
                     v: 1,
                     ty: "run_result",
@@ -631,6 +649,15 @@ fn handle_request_run(
 
         match decision {
             Decision::Deny => {
+                audit_append(
+                    &profile_dir,
+                    "denied",
+                    &[
+                        ("request_id", request_id.to_string()),
+                        ("client_id", client_id.to_string()),
+                        ("reason", "user_denied".into()),
+                    ],
+                );
                 return BrokerResponse {
                     v: 1,
                     ty: "run_result",
@@ -713,28 +740,66 @@ fn handle_request_run(
     );
     drop(secret_env); // zeroizing map drops
 
-    match run_result {
-        Ok(code) => BrokerResponse {
-            v: 1,
-            ty: "run_result",
-            request_id: Some(request_id),
-            status: "ok".into(),
-            exit_code: Some(code),
-            reason: None,
-            grant_id: used_grant_id,
-            run_log_id: Some(log_id),
-        },
-        Err(reason) => BrokerResponse {
-            v: 1,
-            ty: "run_result",
-            request_id: Some(request_id),
-            status: "error".into(),
-            exit_code: None,
-            reason: Some(reason),
-            grant_id: used_grant_id,
-            run_log_id: Some(log_id),
-        },
-    }
+    let env_names = bindings
+        .iter()
+        .map(|b| b.env.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let resp = match run_result {
+        Ok(code) => {
+            audit_append(
+                &profile_dir,
+                "run_ok",
+                &[
+                    ("request_id", request_id.to_string()),
+                    ("client_id", client_id.to_string()),
+                    ("argv0", argv0.clone()),
+                    ("cwd", cwd_s.clone()),
+                    ("exit_code", code.to_string()),
+                    ("envs", env_names),
+                    (
+                        "grant_id",
+                        used_grant_id
+                            .map(|g| g.to_string())
+                            .unwrap_or_default(),
+                    ),
+                ],
+            );
+            BrokerResponse {
+                v: 1,
+                ty: "run_result",
+                request_id: Some(request_id),
+                status: "ok".into(),
+                exit_code: Some(code),
+                reason: None,
+                grant_id: used_grant_id,
+                run_log_id: Some(log_id),
+            }
+        }
+        Err(reason) => {
+            audit_append(
+                &profile_dir,
+                "run_error",
+                &[
+                    ("request_id", request_id.to_string()),
+                    ("client_id", client_id.to_string()),
+                    ("argv0", argv0.clone()),
+                    ("reason", reason.to_string()),
+                ],
+            );
+            BrokerResponse {
+                v: 1,
+                ty: "run_result",
+                request_id: Some(request_id),
+                status: "error".into(),
+                exit_code: None,
+                reason: Some(reason),
+                grant_id: used_grant_id,
+                run_log_id: Some(log_id),
+            }
+        }
+    };
+    resp
 }
 
 fn valid_env_name(s: &str) -> bool {
@@ -899,6 +964,31 @@ fn run_command(
     }
 }
 
+
+fn audit_append(profile_dir: &Path, event: &str, fields: &[(&str, String)]) {
+    let path = profile_dir.join(AUDIT_NAME);
+    let mut map = serde_json::Map::new();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    map.insert("ts".into(), serde_json::json!(ts));
+    map.insert("event".into(), serde_json::json!(event));
+    for (k, v) in fields {
+        // Never log values that look like secrets — callers must only pass metadata.
+        map.insert((*k).into(), serde_json::json!(v));
+    }
+    let line = match serde_json::to_string(&serde_json::Value::Object(map)) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true).mode(0o600);
+    if let Ok(mut f) = opts.open(&path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 fn random_u128_bytes() -> [u8; 16] {
     let mut b = [0u8; 16];
     let _ = getrandom::fill(&mut b);
@@ -1022,4 +1112,151 @@ mod vault_broker_tests {
         assert_eq!(v["status"], "locked");
         drop(broker);
     }
+
+    #[test]
+    fn vault_broker_lock_clears_grants() {
+        let home = private_temp();
+        let store = ProfileStore::open_in_dir(home.path()).unwrap();
+        let broker = Broker::start(&store, ClientRegistry::default()).unwrap();
+        {
+            let mut g = broker.state.lock().unwrap();
+            g.grants.push(Grant {
+                grant_id: Uuid::from_bytes([1; 16]),
+                client_id: Uuid::from_bytes([2; 16]),
+                bindings_fp: 1,
+                argv0: "/bin/echo".into(),
+                cwd_prefix: "/tmp".into(),
+                expires_at: Some(Instant::now() + Duration::from_secs(600)),
+                once: false,
+            });
+            g.unlocked = true;
+        }
+        assert_eq!(broker.grant_count(), 1);
+        broker.lock_down();
+        assert_eq!(broker.grant_count(), 0);
+        let audit = std::fs::read_to_string(home.path().join(".griphook").join("audit.log")).unwrap();
+        assert!(audit.contains("\"event\":\"lock\""));
+        assert!(audit.contains("grants_cleared"));
+        drop(broker);
+    }
+
+    #[test]
+    fn vault_broker_request_run_allow_once_with_token_ref() {
+        use crate::clients::field_ref;
+        use crate::model::{self, Category, SecretString};
+        use crate::session::Session;
+
+        let home = private_temp();
+        let proj = home.path().join("demo-app");
+        std::fs::create_dir_all(&proj).unwrap();
+        // Helper checks GH_TOKEN length without embedding the secret in argv.
+        let helper = proj.join("check_token.sh");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nset -e\ntest -n \"$GH_TOKEN\"\ntest \"${#GH_TOKEN}\" -eq 34\necho ok-token\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&helper).unwrap().permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(&helper, perms).unwrap();
+        }
+
+        let store = ProfileStore::open_in_dir(home.path()).unwrap();
+        let mut session = Session::bootstrap(store);
+        session
+            .create_profile(b"test-passphrase-15+", b"test-passphrase-15+")
+            .unwrap();
+        let vault_id = session.unlocked.as_ref().unwrap().profile.vaults[0].id;
+        let mut item = model::blank_item(Category::ApiCredential, "GH").unwrap();
+        let token_field = item
+            .fields
+            .iter_mut()
+            .find(|f| f.label == "Token")
+            .expect("token field");
+        let field_id = token_field.id;
+        token_field.value = SecretString::new("ghp_demo_secret_value_not_for_prod".into());
+        session.save_item(vault_id, item.clone(), None).unwrap();
+        let item_id = item.id;
+        let ref_s = field_ref(item_id, field_id);
+
+        let mut clients = ClientRegistry::default();
+        let cid = clients.register("demo", proj.to_str().unwrap()).unwrap();
+        clients.save(&session.store).unwrap();
+
+        let broker = Broker::start(&session.store, clients).unwrap();
+        broker.set_unlocked_profile(session.unlocked.as_ref().unwrap().profile.clone());
+
+        let path = Broker::socket_path_hint(&session.store);
+        thread::sleep(Duration::from_millis(80));
+
+        let request_id = Uuid::parse_str("00000000-0000-4000-8000-0000000000aa").unwrap();
+        let helper_s = helper.to_string_lossy().into_owned();
+        let body = serde_json::json!({
+            "v": 1,
+            "type": "request_run",
+            "client_id": cid,
+            "request_id": request_id,
+            "bindings": [{ "env": "GH_TOKEN", "ref": ref_s }],
+            "command": [helper_s],
+            "cwd": proj.to_str().unwrap(),
+            "timeout_ms": 5000
+        });
+
+        let path2 = path.clone();
+        let body_s = body.to_string();
+        let client_thr = thread::spawn(move || {
+            let mut stream = UnixStream::connect(&path2).unwrap();
+            stream.write_all(body_s.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            let mut buf = String::new();
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(stream);
+            r.read_line(&mut buf).unwrap();
+            buf
+        });
+
+        let mut approved = false;
+        for _ in 0..200 {
+            let pending = broker.pending_approvals();
+            if let Some(p) = pending.first() {
+                assert_eq!(p.bindings[0].env, "GH_TOKEN");
+                let meta = format!("{} {} {}", p.client_name, p.cwd, p.bindings[0].item_title);
+                assert!(!meta.contains("ghp_demo_secret"));
+                broker.decide(p.request_id, Decision::AllowOnce);
+                approved = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(approved, "expected pending approval");
+
+        let resp_line = client_thr.join().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&resp_line).unwrap();
+        assert_eq!(v["status"], "ok", "{resp_line}");
+        assert_eq!(v["exit_code"], 0);
+        assert!(!resp_line.contains("ghp_demo_secret"), "secret leaked in broker JSON");
+
+        let audit = std::fs::read_to_string(session.store.path_display().join("audit.log")).unwrap();
+        assert!(audit.contains("run_ok"));
+        assert!(!audit.contains("ghp_demo_secret"));
+
+        let run_log = std::fs::read_to_string(
+            session
+                .store
+                .path_display()
+                .join("runs")
+                .join(format!("{request_id}.log")),
+        )
+        .unwrap();
+        assert!(run_log.contains("ok-token"));
+        assert!(!run_log.contains("ghp_demo_secret"));
+
+        broker.lock_down();
+        assert_eq!(broker.grant_count(), 0);
+        drop(broker);
+    }
+
 }

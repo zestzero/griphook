@@ -273,7 +273,7 @@ Socket path (macOS): `~/.griphook/broker.sock` (mode `0600`), newline-terminated
 | **P0** | This spec + architecture doc update + skill draft (docs only) | Reviewed |
 | **P1a** | Client registration UI + persisted clients; Copy ref on fields | **Done** |
 | **P1b** | Unix socket broker: ping, request_run, approval UI, RAM grants, runner | **Done** (vault_broker_* tests) |
-| **P1c** | Audit log polish; lock clears grants; skill pack wired | Demo: npm test with GH_TOKEN_REF |
+| **P1c** | Audit log polish; lock clears grants; skill pack wired | **Done** (audit.log + vault_broker_* e2e + skills/griphook-resolve) |
 | **P2** | Peer path checks, rate-limit approval spam, client signing, fuzz protocol | Hardening notes |
 
 **Implementation must not start P1 until this file is accepted as the working spec** (this revision is the approved design from product conversation 2026-12-06).
@@ -304,3 +304,11 @@ Socket path (macOS): `~/.griphook/broker.sock` (mode `0600`), newline-terminated
 ## 15. Summary
 
 Griphook becomes a **local password manager** plus a **permissioned resolve/run broker**. Agents and skills hold **refs** and **statuses**. The owner holds the passphrase and the approve button. That is the reliability model: **no silent AI credential access**, with a deliberate, audited path for projects to run tools that need secrets.
+
+---
+
+## 16. Audit log (P1c)
+
+Owner-only append-only `~/.griphook/audit.log` (mode `0600`). Events: `lock`, `denied`, `run_ok`, `run_error`.
+
+Fields are metadata only (`request_id`, `client_id`, `argv0`, `cwd`, `exit_code`, env **names**, never secret values or field plaintext).
