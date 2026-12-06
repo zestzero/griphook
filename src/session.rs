@@ -95,6 +95,8 @@ pub struct Session {
     pub store: ProfileStore,
     pub unlocked: Option<Unlocked>,
     pub selected_vault: Option<Uuid>,
+    /// None = all categories.
+    pub selected_category: Option<Category>,
     pub selected_item: Option<Uuid>,
     pub query: String,
     pub last_input_mono: Instant,
@@ -114,6 +116,7 @@ impl Session {
             store,
             unlocked: None,
             selected_vault: None,
+            selected_category: None,
             selected_item: None,
             query: String::new(),
             last_input_mono: now.mono,
@@ -137,6 +140,7 @@ impl Session {
     pub fn lock(&mut self) {
         self.unlocked = None;
         self.selected_vault = None;
+        self.selected_category = None;
         self.selected_item = None;
         self.query.clear();
         self.reveal = None;
@@ -298,7 +302,12 @@ impl Session {
         let Some(u) = &self.unlocked else {
             return Vec::new();
         };
-        model::search_items(&u.profile, self.selected_vault, &self.query)
+        model::search_items(
+            &u.profile,
+            self.selected_vault,
+            self.selected_category,
+            &self.query,
+        )
     }
 
     pub fn change_passphrase(

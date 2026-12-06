@@ -460,7 +460,12 @@ pub struct SearchHit {
     pub short_id: String,
 }
 
-pub fn search_items(profile: &Profile, vault_filter: Option<Uuid>, query: &str) -> Vec<SearchHit> {
+pub fn search_items(
+    profile: &Profile,
+    vault_filter: Option<Uuid>,
+    category_filter: Option<Category>,
+    query: &str,
+) -> Vec<SearchHit> {
     let q = query.trim().to_lowercase();
     let mut hits = Vec::new();
     for vault in &profile.vaults {
@@ -470,6 +475,11 @@ pub fn search_items(profile: &Profile, vault_filter: Option<Uuid>, query: &str) 
             }
         }
         for item in &vault.items {
+            if let Some(cat) = category_filter {
+                if item.category != cat {
+                    continue;
+                }
+            }
             if !q.is_empty() && !item.title.to_lowercase().contains(&q) {
                 continue;
             }
@@ -796,12 +806,16 @@ mod vault_model_tests {
         note.fields.last_mut().unwrap().value = SecretString::new("custom-secret".into());
         upsert_item(&mut profile, personal, note, None).unwrap();
 
-        let hits = search_items(&profile, None, "shared");
+        let hits = search_items(&profile, None, None, "shared");
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.title == "Shared Title"));
+        assert_eq!(
+            search_items(&profile, None, Some(Category::Login), "shared").len(),
+            1
+        );
         // token must not match search
-        assert!(search_items(&profile, None, "login-secret-token").is_empty());
-        assert!(search_items(&profile, None, "api-secret-token").is_empty());
+        assert!(search_items(&profile, None, None, "login-secret-token").is_empty());
+        assert!(search_items(&profile, None, None, "api-secret-token").is_empty());
 
         move_item(&mut profile, login_id, work).unwrap();
         let (vi, ii) = profile.find_item(login_id).unwrap();

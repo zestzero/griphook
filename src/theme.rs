@@ -79,52 +79,130 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn page_frame() -> Frame {
-    Frame::new().fill(PAGE).inner_margin(Margin::ZERO)
+    Frame::new()
+        .fill(PAGE)
+        .inner_margin(Margin::symmetric(12, 10))
 }
 
 pub fn top_bar_frame() -> Frame {
     Frame::new()
-        .fill(SURFACE_RAISED)
-        .stroke(Stroke::new(1.0, BORDER))
-        .inner_margin(Margin::symmetric(14, 12))
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin::symmetric(4, 4))
+}
+
+pub const NAV_WIDTH: f32 = 220.0;
+
+pub fn nav_pane_frame() -> Frame {
+    Frame::new()
+        .fill(SURFACE)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(14))
 }
 
 pub fn list_pane_frame() -> Frame {
     Frame::new()
-        .fill(PAGE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .inner_margin(Margin::same(12))
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin::symmetric(8, 4))
 }
 
 pub fn detail_pane_frame() -> Frame {
     Frame::new()
-        .fill(PAGE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .inner_margin(Margin::same(16))
+        .fill(SURFACE)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(20))
+}
+
+/// Constrain children to the pane width so TextEdit cannot grow the layout.
+pub fn column(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let w = ui.available_width();
+    ui.set_width(w);
+    ui.set_max_width(w);
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        ui.set_max_width(w);
+        add_contents(ui);
+    });
+}
+
+/// Text nav row (vault / category). Selected uses lime fill + on_accent text.
+#[must_use]
+pub fn nav_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let (fill, fg, stroke) = if selected {
+        (ACCENT, ON_ACCENT, Stroke::new(1.5, ACCENT_DEEP))
+    } else {
+        (Color32::TRANSPARENT, INK, Stroke::new(1.0, Color32::TRANSPARENT))
+    };
+    let text = if selected {
+        RichText::new(label).strong().color(fg)
+    } else {
+        RichText::new(label).color(INK_MUTED)
+    };
+    ui.add(
+        egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(10))
+            .min_size(Vec2::new(0.0, CTRL_HEIGHT)),
+    )
 }
 
 pub fn card_frame() -> Frame {
     Frame::new()
-        .fill(SURFACE)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 10))
 }
 
 pub fn card_selected_frame() -> Frame {
     Frame::new()
-        .fill(Color32::from_rgb(0x24, 0x32, 0x10))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(2.0, ACCENT))
+        .fill(ACCENT)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 10))
+}
+
+/// Flat field block (mock-style): justified column, soft divider, no expanding cards.
+pub fn field_block(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 0.0),
+        egui::Layout::top_down_justified(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(w);
+            add_contents(ui);
+        },
+    );
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(10.0);
 }
 
 pub fn nested_frame() -> Frame {
     Frame::new()
-        .fill(SURFACE)
+        .fill(SURFACE_RAISED)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .stroke(Stroke::new(1.0, BORDER))
+}
+
+pub fn category_chip(ui: &mut Ui, label: &str) {
+    Frame::new()
+        .fill(Color32::from_rgb(0x24, 0x32, 0x10))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(8, 4))
+        .stroke(Stroke::new(1.0, ACCENT_DEEP))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(12.0).strong().color(ACCENT));
+        });
+}
+
+/// Full-width single-line edit that stays inside the parent (no layout blowout).
+#[must_use]
+pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .desired_width(ui.available_width())
+            .margin(egui::Margin::symmetric(10, 8)),
+    )
 }
 
 pub fn auth_card_frame() -> Frame {
@@ -209,45 +287,30 @@ pub fn ghost_button(ui: &mut Ui, label: &str) -> egui::Response {
     )
 }
 
-#[must_use]
-pub fn tab_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let (fill, fg, stroke) = if selected {
-        (ACCENT, ON_ACCENT, Stroke::new(2.0, ACCENT_DEEP))
-    } else {
-        (SURFACE, INK, Stroke::new(1.5, BORDER))
-    };
-    let text = if selected {
-        RichText::new(label).strong().color(fg)
-    } else {
-        RichText::new(label).color(fg)
-    };
-    ui.add(
-        egui::Button::new(text)
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(MIN_TARGET, CTRL_HEIGHT)),
-    )
-}
-
 pub fn list_row(ui: &mut Ui, selected: bool, title: &str, subtitle: &str) -> egui::Response {
     let frame = if selected {
         card_selected_frame()
     } else {
         card_frame()
     };
+    let (title_c, sub_c) = if selected {
+        (ON_ACCENT, Color32::from_rgb(0x2A, 0x3A, 0x12))
+    } else {
+        (INK, INK_MUTED)
+    };
     let inner = frame.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+        let inner_w = ui.available_width();
+        ui.set_max_width(inner_w);
         ui.set_min_height(MIN_TARGET);
-        ui.label(RichText::new(title).size(14.0).strong().color(INK));
-        ui.label(meta(subtitle));
+        ui.label(RichText::new(title).size(14.0).strong().color(title_c));
+        ui.label(RichText::new(subtitle).size(12.0).color(sub_c));
     });
     let id = ui.scope_id().with("list_row").with(title).with(subtitle);
     let response = ui.interact(inner.response.rect, id, Sense::click());
     if response.hovered() && !selected {
         ui.painter().rect_stroke(
             inner.response.rect,
-            CornerRadius::same(10),
+            CornerRadius::same(12),
             Stroke::new(1.5, FOCUS),
             egui::StrokeKind::Outside,
         );
@@ -255,12 +318,24 @@ pub fn list_row(ui: &mut Ui, selected: bool, title: &str, subtitle: &str) -> egu
     if response.has_focus() {
         ui.painter().rect_stroke(
             inner.response.rect,
-            CornerRadius::same(10),
+            CornerRadius::same(12),
             Stroke::new(2.0, FOCUS),
             egui::StrokeKind::Outside,
         );
     }
     response
+}
+
+/// Full-width primary CTA (nav bottom "New item").
+#[must_use]
+pub fn primary_button_wide(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).strong().color(ON_ACCENT))
+            .fill(ACCENT)
+            .stroke(Stroke::new(1.0, ACCENT_DEEP))
+            .corner_radius(CornerRadius::same(12))
+            .min_size(Vec2::new(ui.available_width(), CTRL_HEIGHT + 4.0)),
+    )
 }
 
 /// Vertical drag handle between list and detail. Updates `width` (list pane width).
