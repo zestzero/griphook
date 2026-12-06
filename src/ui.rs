@@ -50,6 +50,8 @@ pub struct GriphookApp {
     change_confirm: String,
     new_item_category: Category,
     new_item_title: String,
+    /// List pane width; user-resizable splitter.
+    list_split_width: f32,
 }
 
 impl GriphookApp {
@@ -76,6 +78,7 @@ impl GriphookApp {
             change_confirm: String::new(),
             new_item_category: Category::Login,
             new_item_title: String::new(),
+            list_split_width: 320.0,
         };
         match ProfileStore::open_default() {
             Ok(store) => {
@@ -410,18 +413,20 @@ impl GriphookApp {
                     }
                 });
 
-                // —— Split ——
+                // —— Split (resizable) ——
                 ui.horizontal_top(|ui| {
                     let total_w = ui.available_width();
-                    let list_w = (total_w * 0.38).clamp(240.0, 420.0);
+                    let splitter_w = theme::SPLITTER_HIT;
+                    let min_list = 220.0;
+                    let min_detail = 280.0;
+                    let max_list = (total_w - splitter_w - min_detail).max(min_list);
+                    self.list_split_width = self.list_split_width.clamp(min_list, max_list);
+                    let list_w = self.list_split_width;
 
                     theme::list_pane_frame().show(ui, |ui| {
                         ui.set_width(list_w);
                         ui.set_min_height(ui.available_height());
-                        ui.horizontal(|ui| {
-                            ui.label(theme::meta(format!("{} items", hits.len())));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |_| {});
-                        });
+                        ui.label(theme::meta(format!("{} items", hits.len())));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("new_cat")
@@ -438,7 +443,7 @@ impl GriphookApp {
                             ui.add(
                                 TextEdit::singleline(&mut self.new_item_title)
                                     .hint_text("Title")
-                                    .desired_width(100.0),
+                                    .desired_width((list_w - 120.0).clamp(80.0, 180.0)),
                             );
                             if theme::primary_button(ui, "New").clicked() {
                                 actions.push(Action::NewItem);
@@ -474,8 +479,16 @@ impl GriphookApp {
                             });
                     });
 
+                    theme::v_splitter(
+                        ui,
+                        &mut self.list_split_width,
+                        min_list,
+                        max_list,
+                    );
+
+                    let detail_w = (total_w - self.list_split_width - splitter_w).max(min_detail);
                     theme::detail_pane_frame().show(ui, |ui| {
-                        ui.set_min_width((total_w - list_w - 8.0).max(280.0));
+                        ui.set_width(detail_w);
                         ui.set_min_height(ui.available_height());
                         if self.draft.is_some() {
                             self.ui_editor(ui, clocks);

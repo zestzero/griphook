@@ -56,24 +56,34 @@ Simpler human-only vault UI on **`eframe` / `egui`**. Stack and security rules f
 - Concealed: fixed `••••••••`; Reveal / Hide; 15s TTL; non-selectable text.
 - Editor replaces the detail pane; Save / Cancel; Paste on item fields only; Edit value for secrets.
 
-## Color tokens (dark + lime)
+## Color tokens (dark + lime, WCAG-oriented)
 
-| Token | Hex (approx) | Use |
-|-------|----------------|-----|
-| `page` | `#141414` | Window / panel fill |
-| `surface` | `#1C1C1C` | Cards, list rows, fields |
-| `surface_raised` | `#242424` | Top bar, slightly elevated |
-| `border` | `#2A2A2A` | Dividers, hairlines |
-| `ink` | `#F0F0F0` | Primary text |
-| `ink_muted` | `#8A8A8A` | Meta, hints |
-| `accent` | `#C8F042` | Selected tab, primary buttons, selection |
-| `accent_deep` | `#9BC41A` | Hover / pressed accent |
-| `on_accent` | `#141414` | Text on lime |
-| `danger` | `#E24A4A` | Errors, destructive confirm |
-| `warn` | `#C9A227` | Soft durability warnings |
+| Token | Hex (approx) | Use / notes |
+|-------|----------------|-------------|
+| `page` | `#121212` | Window fill |
+| `surface` | `#1E1E1E` | Cards, fields |
+| `surface_raised` | `#2A2A2A` | Top bar, secondary controls |
+| `border` | `#787878` | Component borders ≥ ~3:1 vs surfaces (1.4.11) |
+| `border_strong` | `#9A9A9A` | Splitter track |
+| `ink` | `#F5F5F5` | Primary text ≥ 4.5:1 |
+| `ink_muted` | `#B8B8B8` | Meta/hints ≥ 4.5:1 on surface |
+| `accent` | `#C8F042` | Selection, primary actions |
+| `accent_deep` | `#A8D12A` | Accent edge |
+| `on_accent` | `#121212` | Text on lime |
+| `focus` | `#FFF59D` | Visible focus/hover ring (2.4.7 / 2.4.13) |
+| `danger` | `#FF6B6B` | Errors / destructive |
+| `warn` | `#E6C23A` | Soft warnings |
+
+## Accessibility (WCAG 2.2 design — visual)
+
+- **1.4.3 Contrast:** body/meta colors chosen for ≥ 4.5:1 on dark surfaces.
+- **1.4.11 Non-text contrast:** borders and splitter ≥ ~3:1 against adjacent fills.
+- **2.4.7 / 2.4.13 Focus visible:** hover/focus rings use `focus`; selected rows use 2px accent stroke.
+- **2.5.8 Target size:** controls and list rows aim for ≥ 24×24 CSS px; primary controls 32px tall.
+- **Resizable panes:** visible vertical splitter with drag affordance between list and detail.
+- **Scope note:** full platform screen-reader (AccessKit) bridge remains off in v1 per the sealed-vault plan (no a11y tree export of secret widgets). Visual WCAG applies to the human GUI chrome; enabling AccessKit needs an explicit security review.
 
 ## Typography
-
 | Role | Size (egui) | Weight | Color |
 |------|-------------|--------|-------|
 | App title | 16–18 | strong | `ink` |
