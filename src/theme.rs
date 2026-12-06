@@ -109,7 +109,8 @@ pub fn detail_pane_frame() -> Frame {
     Frame::new()
         .fill(SURFACE)
         .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::same(20))
+        // Slightly tighter so form controls fit on typical detail widths.
+        .inner_margin(Margin::same(16))
 }
 
 /// Constrain children to the pane width so TextEdit cannot grow the layout.

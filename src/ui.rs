@@ -98,7 +98,7 @@ impl GriphookApp {
             change_cur: String::new(),
             change_new: String::new(),
             change_confirm: String::new(),
-            list_split_width: 360.0,
+            list_split_width: 280.0,
             show_clients: false,
             new_client_name: String::new(),
             new_client_path: String::new(),
@@ -432,8 +432,8 @@ impl GriphookApp {
                     let total_w = ui.available_width();
                     let nav_w = theme::NAV_WIDTH;
                     let splitter_w = theme::SPLITTER_HIT;
-                    let min_list = 220.0;
-                    let min_detail = 280.0;
+                    let min_list = 200.0;
+                    let min_detail = 360.0;
                     let max_list =
                         (total_w - nav_w - 8.0 - splitter_w - min_detail).max(min_list);
                     self.list_split_width = self.list_split_width.clamp(min_list, max_list);
@@ -1139,20 +1139,19 @@ impl GriphookApp {
         let mut hide = false;
         let mut reveal: Option<Uuid> = None;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(item.title.clone()));
             theme::category_chip(ui, item.category.label());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::ghost_button(ui, "Delete").clicked() {
-                    delete_it = true;
-                }
-                if theme::secondary_button(ui, "Move").clicked() {
-                    move_it = true;
-                }
-                if theme::primary_button(ui, "Edit").clicked() {
-                    edit = true;
-                }
-            });
+            ui.add_space(8.0);
+            if theme::primary_button(ui, "Edit").clicked() {
+                edit = true;
+            }
+            if theme::secondary_button(ui, "Move").clicked() {
+                move_it = true;
+            }
+            if theme::ghost_button(ui, "Delete").clicked() {
+                delete_it = true;
+            }
         });
         ui.label(theme::meta(format!("Vault · {vault_name}")));
         ui.add_space(16.0);
@@ -1172,33 +1171,30 @@ impl GriphookApp {
                         ui.add_space(4.0);
                         if field.kind.is_concealed() {
                             let revealing = revealing_field == Some(field.id);
-                            ui.horizontal(|ui| {
-                                if revealing {
-                                    if field.kind.is_multiline() {
-                                        ui.vertical(|ui| {
-                                            ui.set_max_width(ui.available_width() - 90.0);
-                                            ui.add(
-                                                egui::Label::new(field.value.as_str())
-                                                    .selectable(false)
-                                                    .wrap(),
-                                            );
-                                        });
-                                    } else {
-                                        ui.add(
-                                            egui::Label::new(field.value.as_str())
-                                                .selectable(false),
-                                        );
-                                    }
-                                    if theme::ghost_button(ui, "Hide").clicked() {
-                                        hide = true;
-                                    }
+                            if revealing {
+                                if field.kind.is_multiline() {
+                                    ui.add(
+                                        egui::Label::new(field.value.as_str())
+                                            .selectable(false)
+                                            .wrap(),
+                                    );
                                 } else {
-                                    ui.label(secret_mask());
-                                    if theme::ghost_button(ui, "Reveal").clicked() {
-                                        reveal = Some(field.id);
-                                    }
+                                    ui.add(
+                                        egui::Label::new(field.value.as_str())
+                                            .selectable(false),
+                                    );
                                 }
-                            });
+                                ui.add_space(4.0);
+                                if theme::ghost_button(ui, "Hide").clicked() {
+                                    hide = true;
+                                }
+                            } else {
+                                ui.label(secret_mask());
+                                ui.add_space(4.0);
+                                if theme::ghost_button(ui, "Reveal").clicked() {
+                                    reveal = Some(field.id);
+                                }
+                            }
                         } else {
                             ui.add(
                                 egui::Label::new(
@@ -1212,8 +1208,8 @@ impl GriphookApp {
                         }
                         let ref_s = field_ref(item.id, field.id);
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(theme::meta("Ref"));
+                        ui.label(theme::meta("Ref"));
+                        ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&ref_s)
@@ -1275,7 +1271,7 @@ impl GriphookApp {
         } else {
             "New item"
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(heading));
             theme::category_chip(ui, draft.item.category.label());
         });
@@ -1333,7 +1329,7 @@ impl GriphookApp {
                                         egui::Label::new(field.value.as_str()).selectable(false),
                                     );
                                 }
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if theme::ghost_button(ui, "Hide").clicked() {
                                         hide_reveal = true;
                                     }
@@ -1342,8 +1338,9 @@ impl GriphookApp {
                                     }
                                 });
                             } else {
-                                ui.horizontal(|ui| {
-                                    ui.label(secret_mask());
+                                ui.label(secret_mask());
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
                                     if theme::ghost_button(ui, "Reveal").clicked() {
                                         reveal_field = Some(field.id);
                                     }
@@ -1363,7 +1360,7 @@ impl GriphookApp {
                             state.clear_undoer();
                             state.store(ui.ctx(), output.response.id);
                             field.value = SecretString::new(buf);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if theme::ghost_button(ui, "Paste").clicked() {
                                     paste_target = Some(idx);
                                 }
@@ -1377,7 +1374,7 @@ impl GriphookApp {
                             let mut buf = field.value.as_str().to_string();
                             password_edit(ui, format!("f_{}", field.id), &mut buf);
                             field.value = SecretString::new(buf);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if theme::ghost_button(ui, "Paste").clicked() {
                                     paste_target = Some(idx);
                                 }
@@ -1467,14 +1464,18 @@ impl GriphookApp {
 
         if let Some(draft) = self.draft.as_mut() {
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let label_w = (ui.available_width() - 220.0).max(80.0);
-                ui.add(
-                    TextEdit::singleline(&mut draft.new_custom_label)
-                        .hint_text("Custom field")
-                        .desired_width(label_w),
-                );
+            // Full-width label + wrapped kind/Add so controls never clip on the right.
+            ui.set_max_width(ui.available_width());
+            ui.add(
+                TextEdit::singleline(&mut draft.new_custom_label)
+                    .hint_text("Custom field")
+                    .desired_width(ui.available_width())
+                    .margin(egui::Margin::symmetric(10, 8)),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("custom_kind")
+                    .width(132.0)
                     .selected_text(match draft.new_custom_kind {
                         FieldKind::Text => "text",
                         FieldKind::Concealed => "concealed",
@@ -1506,7 +1507,7 @@ impl GriphookApp {
         }
 
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, "Save").clicked() {
                 if let Some(d) = self.draft.take() {
                     if let Some(session) = self.session.as_mut() {
