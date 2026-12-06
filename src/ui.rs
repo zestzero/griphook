@@ -3,6 +3,8 @@
 use eframe::egui::{self, TextEdit, Ui};
 use uuid::Uuid;
 
+use std::sync::Mutex;
+
 use crate::broker::{Broker, Decision};
 use crate::clients::field_ref;
 use crate::model::{
@@ -29,6 +31,18 @@ struct ItemDraft {
     editing_secret: Vec<Uuid>,
     new_custom_label: String,
     new_custom_kind: FieldKind,
+}
+
+
+/// Store opened once before the window so a second instance can exit without a frame.
+static BOOT_STORE: Mutex<Option<Result<ProfileStore, String>>> = Mutex::new(None);
+
+fn take_boot_store() -> Result<ProfileStore, String> {
+    BOOT_STORE
+        .lock()
+        .expect("boot store lock")
+        .take()
+        .unwrap_or_else(|| Err("Internal startup error".into()))
 }
 
 pub struct GriphookApp {
@@ -93,7 +107,7 @@ impl GriphookApp {
             broker: None,
             broker_warning: None,
         };
-        match ProfileStore::open_default() {
+        match take_boot_store() {
             Ok(store) => {
                 let session = Session::bootstrap(store);
                 match session.has_profile() {
@@ -109,10 +123,9 @@ impl GriphookApp {
                 }
                 app.session = Some(session);
             }
-            Err(StoreError::AlreadyOpen) => {
-                app.screen = Screen::Fatal(StoreError::AlreadyOpen.to_string());
+            Err(msg) => {
+                app.screen = Screen::Fatal(msg);
             }
-            Err(e) => app.screen = Screen::Fatal(e.to_string()),
         }
         app
     }
@@ -1551,6 +1564,20 @@ fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
 }
 
 pub fn run() -> eframe::Result {
+    // Single-instance lock before any window (plan §1 / verification §3).
+    match ProfileStore::open_default() {
+        Ok(store) => {
+            *BOOT_STORE.lock().expect("boot store lock") = Some(Ok(store));
+        }
+        Err(StoreError::AlreadyOpen) => {
+            eprintln!("{}", StoreError::AlreadyOpen);
+            std::process::exit(1);
+        }
+        Err(e) => {
+            *BOOT_STORE.lock().expect("boot store lock") = Some(Err(e.to_string()));
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
