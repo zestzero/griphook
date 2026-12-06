@@ -3,6 +3,7 @@
 use eframe::egui::{self, TextEdit, Ui};
 use uuid::Uuid;
 
+use crate::clients::field_ref;
 use crate::model::{
     ensure_custom_field, remove_custom_field, Category, FieldKind, Item, SecretString,
 };
@@ -52,6 +53,10 @@ pub struct GriphookApp {
     new_item_title: String,
     /// List pane width; user-resizable splitter.
     list_split_width: f32,
+    show_clients: bool,
+    new_client_name: String,
+    new_client_path: String,
+    clients_error: Option<String>,
 }
 
 impl GriphookApp {
@@ -79,6 +84,10 @@ impl GriphookApp {
             new_item_category: Category::Login,
             new_item_title: String::new(),
             list_split_width: 320.0,
+            show_clients: false,
+            new_client_name: String::new(),
+            new_client_path: String::new(),
+            clients_error: None,
         };
         match ProfileStore::open_default() {
             Ok(store) => {
@@ -325,6 +334,7 @@ impl GriphookApp {
             Lock,
             OpenChangePass,
             ToggleAddVault,
+            OpenClients,
         }
         let mut actions = Vec::new();
         let mut query = self
@@ -373,6 +383,9 @@ impl GriphookApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::secondary_button(ui, "Lock").clicked() {
                                 actions.push(Action::Lock);
+                            }
+                            if theme::ghost_button(ui, "Clients").clicked() {
+                                actions.push(Action::OpenClients);
                             }
                             if theme::ghost_button(ui, "Passphrase").clicked() {
                                 actions.push(Action::OpenChangePass);
@@ -607,10 +620,133 @@ impl GriphookApp {
                         self.new_vault_name.clear();
                     }
                 }
+                Action::OpenClients => {
+                    self.show_clients = true;
+                    self.clients_error = None;
+                }
             }
         }
 
+        if self.show_clients {
+            self.ui_clients(ui);
+        }
         self.ui_dialogs(ui);
+    }
+
+
+    fn ui_clients(&mut self, ui: &mut Ui) {
+        let mut close = false;
+        let mut register = false;
+        let mut toggle: Option<(Uuid, bool)> = None;
+        let mut remove: Option<Uuid> = None;
+
+        let clients_snapshot = self
+            .session
+            .as_ref()
+            .map(|s| s.clients.clients.clone())
+            .unwrap_or_default();
+
+        egui::Window::new("Broker clients")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(theme::meta(
+                    "Register a project path so skills can request runs. Secrets never leave Griphook without approval (broker P1b+).",
+                ));
+                ui.add_space(8.0);
+                if let Some(err) = &self.clients_error {
+                    ui.label(theme::error_text(err.clone()));
+                }
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.new_client_name)
+                            .hint_text("Name (e.g. my-app skill)")
+                            .desired_width(180.0),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut self.new_client_path)
+                            .hint_text("/absolute/project/path")
+                            .desired_width(260.0),
+                    );
+                    if theme::primary_button(ui, "Register").clicked() {
+                        register = true;
+                    }
+                });
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    if clients_snapshot.is_empty() {
+                        ui.label(theme::body("No clients yet"));
+                    }
+                    for c in &clients_snapshot {
+                        theme::nested_frame().show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&c.name)
+                                    .strong()
+                                    .color(theme::INK),
+                            );
+                            ui.label(theme::meta(format!("id {}", c.client_id)));
+                            ui.label(theme::meta(&c.root_path));
+                            ui.label(theme::meta(if c.enabled {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }));
+                            ui.horizontal(|ui| {
+                                let label = if c.enabled { "Disable" } else { "Enable" };
+                                if theme::ghost_button(ui, label).clicked() {
+                                    toggle = Some((c.client_id, !c.enabled));
+                                }
+                                if theme::danger_button(ui, "Remove").clicked() {
+                                    remove = Some(c.client_id);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+                ui.add_space(8.0);
+                if theme::secondary_button(ui, "Close").clicked() {
+                    close = true;
+                }
+            });
+
+        if register {
+            if let Some(s) = self.session.as_mut() {
+                match s.clients.register(&self.new_client_name, &self.new_client_path) {
+                    Ok(id) => {
+                        if let Err(e) = s.clients.save(&s.store) {
+                            self.clients_error = Some(e.to_string());
+                        } else {
+                            self.new_client_name.clear();
+                            self.new_client_path.clear();
+                            self.clients_error = None;
+                            s.status = Some(format!("Registered client {id}"));
+                        }
+                    }
+                    Err(e) => self.clients_error = Some(e.to_string()),
+                }
+            }
+        }
+        if let Some((id, en)) = toggle {
+            if let Some(s) = self.session.as_mut() {
+                if let Err(e) = s.clients.set_enabled(id, en).and_then(|_| s.clients.save(&s.store))
+                {
+                    self.clients_error = Some(e.to_string());
+                }
+            }
+        }
+        if let Some(id) = remove {
+            if let Some(s) = self.session.as_mut() {
+                if let Err(e) = s.clients.remove(id).and_then(|_| s.clients.save(&s.store)) {
+                    self.clients_error = Some(e.to_string());
+                }
+            }
+        }
+        if close {
+            self.show_clients = false;
+            self.clients_error = None;
+        }
     }
 
     fn ui_dialogs(&mut self, ui: &mut Ui) {
@@ -870,6 +1006,26 @@ impl GriphookApp {
                     } else {
                         ui.add(egui::Label::new(field.value.as_str()).selectable(false));
                     }
+                    let ref_s = field_ref(item.id, field.id);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::meta("Ref"));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&ref_s)
+                                    .size(11.0)
+                                    .color(theme::INK_MUTED)
+                                    .monospace(),
+                            )
+                            .selectable(true),
+                        );
+                        if theme::ghost_button(ui, "Copy ref").clicked() {
+                            if let Err(e) = copy_text_to_clipboard(&ref_s) {
+                                self.error = Some(e);
+                            } else if let Some(s) = self.session.as_mut() {
+                                s.status = Some("Copied field ref (not a secret)".into());
+                            }
+                        }
+                    });
                 });
                 ui.add_space(8.0);
             }
@@ -1170,6 +1326,14 @@ fn secret_mask() -> egui::RichText {
 fn zeroize_string(s: &mut String) {
     use zeroize::Zeroize;
     s.zeroize();
+}
+
+/// Clipboard write for non-secret strings only (field refs, not values).
+fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let mut cb = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable".to_string())?;
+    cb.set_text(text.to_string())
+        .map_err(|_| "Could not write clipboard".to_string())?;
+    Ok(())
 }
 
 pub fn run() -> eframe::Result {

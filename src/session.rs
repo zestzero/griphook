@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::clients::{ClientRegistry, ClientsError};
 use crate::crypto::{self, CryptoError, Key, Salt};
 use crate::model::{
     self, blank_item, Category, FieldKind, Inverse, Item, ModelError, Profile, SearchHit,
@@ -19,6 +20,7 @@ pub enum SessionError {
     Store(StoreError),
     Crypto(CryptoError),
     Model(ModelError),
+    Clients(ClientsError),
     Locked,
 }
 
@@ -28,6 +30,7 @@ impl std::fmt::Display for SessionError {
             Self::Store(e) => e.fmt(f),
             Self::Crypto(e) => e.fmt(f),
             Self::Model(e) => e.fmt(f),
+            Self::Clients(e) => e.fmt(f),
             Self::Locked => f.write_str("Vault is locked"),
         }
     }
@@ -50,6 +53,12 @@ impl From<CryptoError> for SessionError {
 impl From<ModelError> for SessionError {
     fn from(value: ModelError) -> Self {
         Self::Model(value)
+    }
+}
+
+impl From<ClientsError> for SessionError {
+    fn from(value: ClientsError) -> Self {
+        Self::Clients(value)
     }
 }
 
@@ -93,11 +102,14 @@ pub struct Session {
     pub reveal: Option<RevealState>,
     pub status: Option<String>,
     pub durability_warning: bool,
+    /// Broker client registrations (persisted; not secrets).
+    pub clients: ClientRegistry,
 }
 
 impl Session {
     pub fn bootstrap(store: ProfileStore) -> Self {
         let now = Clocks::now();
+        let clients = ClientRegistry::load(&store).unwrap_or_default();
         Self {
             store,
             unlocked: None,
@@ -109,6 +121,7 @@ impl Session {
             reveal: None,
             status: None,
             durability_warning: false,
+            clients,
         }
     }
 

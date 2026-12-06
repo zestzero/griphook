@@ -19,6 +19,8 @@ const PROFILE_DIR_NAME: &str = ".griphook";
 const LOCK_NAME: &str = "profile.lock";
 const SNAPSHOT_NAME: &str = "profile.ghv";
 const TMP_PREFIX: &str = ".profile.tmp-";
+const CLIENTS_TMP_PREFIX: &str = ".clients.tmp-";
+
 const RENAME_EXCL: u32 = 0x0000_0004;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +312,14 @@ fn validate_profile_dir(st: &libc::stat, owner: u32) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn validate_owner_file_name(name: &str) -> Result<(), StoreError> {
+    // Basename whitelist only — never allow path separators.
+    match name {
+        "clients.json" => Ok(()),
+        _ => Err(StoreError::UnsafeStorage),
+    }
+}
+
 fn validate_data_file(st: &libc::stat, owner: u32) -> Result<(), StoreError> {
     if !is_reg(st) || st.st_uid != owner {
         return Err(StoreError::UnsafeStorage);
@@ -415,11 +425,21 @@ fn cleanup_tmp_files(profile_dirfd: RawFd) -> Result<(), StoreError> {
         let Ok(name) = name.to_str() else {
             continue;
         };
-        if !name.starts_with(TMP_PREFIX) {
-            continue;
-        }
-        let rest = &name[TMP_PREFIX.len()..];
-        if rest.len() != 32 || !rest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        let is_profile_tmp = name.starts_with(TMP_PREFIX) && {
+            let rest = &name[TMP_PREFIX.len()..];
+            rest.len() == 32
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        };
+        let is_clients_tmp = name.starts_with(CLIENTS_TMP_PREFIX) && {
+            let rest = &name[CLIENTS_TMP_PREFIX.len()..];
+            rest.len() == 32
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        };
+        if !is_profile_tmp && !is_clients_tmp {
             continue;
         }
         // validate and unlink
@@ -633,6 +653,123 @@ impl ProfileStore {
         }
 
         // Directory sync
+        if unsafe { fsync(self.dirfd.as_raw_fd()) } != 0 {
+            return Err(StoreError::DurabilityWarning);
+        }
+        Ok(())
+    }
+
+    /// Read a non-snapshot owner file (e.g. `clients.json`). `NotFound` if missing.
+    pub fn read_owner_file(&self, name: &str) -> Result<Vec<u8>, StoreError> {
+        validate_owner_file_name(name)?;
+        let fd = open_data_file(self.dirfd.as_raw_fd(), name, false)?;
+        let mut file = unsafe { File::from_raw_fd(fd.into_raw_fd()) };
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            if buf.len() > MAX_FILE {
+                return Err(StoreError::Crypto(CryptoError::InvalidVault));
+            }
+            let n = file.read(&mut chunk).map_err(|_| StoreError::Io)?;
+            if n == 0 {
+                break;
+            }
+            if buf.len() + n > MAX_FILE {
+                return Err(StoreError::Crypto(CryptoError::InvalidVault));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        drop(file);
+        Ok(buf)
+    }
+
+    /// Atomic replace of an owner metadata file (mode 0600), not the vault snapshot.
+    pub fn commit_owner_file(&self, name: &str, data: &[u8]) -> Result<(), StoreError> {
+        validate_owner_file_name(name)?;
+        if data.len() > MAX_FILE {
+            return Err(StoreError::Crypto(CryptoError::TooLarge));
+        }
+        let rand = crypto::random_bytes::<16>()?;
+        let mut tmp_name = String::from(CLIENTS_TMP_PREFIX);
+        for b in rand {
+            tmp_name.push_str(&format!("{b:02x}"));
+        }
+        let cname = CString::new(tmp_name.as_str()).map_err(|_| StoreError::Io)?;
+        let fd = unsafe {
+            openat(
+                self.dirfd.as_raw_fd(),
+                cname.as_ptr(),
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            return Err(StoreError::Io);
+        }
+        let tmp_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let st = fstat_fd(tmp_fd.as_raw_fd())?;
+        validate_data_file(&st, euid()).map_err(|_| {
+            let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+            StoreError::UnsafeStorage
+        })?;
+        check_acl(tmp_fd.as_raw_fd(), false, true).map_err(|e| {
+            let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+            e
+        })?;
+
+        let mut written = 0usize;
+        while written < data.len() {
+            let n = unsafe {
+                libc::write(
+                    tmp_fd.as_raw_fd(),
+                    data[written..].as_ptr() as *const c_void,
+                    data.len() - written,
+                )
+            };
+            if n < 0 {
+                let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+                return Err(StoreError::Io);
+            }
+            written += n as usize;
+        }
+        if unsafe { fsync(tmp_fd.as_raw_fd()) } != 0 {
+            let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+            return Err(StoreError::Io);
+        }
+
+        let dest = CString::new(name).map_err(|_| StoreError::Io)?;
+        let exists = match open_data_file(self.dirfd.as_raw_fd(), name, false) {
+            Ok(_) => true,
+            Err(StoreError::NotFound) => false,
+            Err(e) => {
+                let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+                return Err(e);
+            }
+        };
+        let rc = if exists {
+            unsafe {
+                renameat(
+                    self.dirfd.as_raw_fd(),
+                    cname.as_ptr(),
+                    self.dirfd.as_raw_fd(),
+                    dest.as_ptr(),
+                )
+            }
+        } else {
+            unsafe {
+                renameatx_np(
+                    self.dirfd.as_raw_fd(),
+                    cname.as_ptr(),
+                    self.dirfd.as_raw_fd(),
+                    dest.as_ptr(),
+                    RENAME_EXCL,
+                )
+            }
+        };
+        if rc != 0 {
+            let _ = unsafe { unlinkat(self.dirfd.as_raw_fd(), cname.as_ptr(), 0) };
+            return Err(StoreError::Io);
+        }
         if unsafe { fsync(self.dirfd.as_raw_fd()) } != 0 {
             return Err(StoreError::DurabilityWarning);
         }

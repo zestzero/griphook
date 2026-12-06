@@ -1,5 +1,6 @@
-//! Griphook: local encrypted vault manager (human-only).
+//! Griphook: local password manager + permissioned broker (P1a: clients + refs).
 
+mod clients;
 mod crypto;
 mod model;
 mod session;
