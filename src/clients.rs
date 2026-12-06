@@ -76,6 +76,9 @@ pub struct ClientRecord {
     pub root_path: String,
     pub enabled: bool,
     pub created_at_unix: u64,
+    /// 32-byte secret as lowercase hex (64 chars). Empty = legacy unsigned client.
+    #[serde(default)]
+    pub client_secret_hex: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -117,11 +120,12 @@ impl ClientRegistry {
             }
             validate_client_name(&c.name)?;
             validate_root_path(&c.root_path)?;
+            validate_client_secret_hex(&c.client_secret_hex)?;
         }
         Ok(())
     }
 
-    pub fn register(&mut self, name: &str, root_path: &str) -> Result<Uuid, ClientsError> {
+    pub fn register(&mut self, name: &str, root_path: &str) -> Result<(Uuid, String), ClientsError> {
         let name = normalize_client_name(name)?;
         let root_path = normalize_root_path(root_path)?;
         if self.clients.len() >= MAX_CLIENTS {
@@ -141,14 +145,22 @@ impl ClientRegistry {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let client_secret_hex = generate_client_secret_hex()?;
+        let secret_out = client_secret_hex.clone();
         self.clients.push(ClientRecord {
             client_id,
             name,
             root_path,
             enabled: true,
             created_at_unix,
+            client_secret_hex,
         });
-        Ok(client_id)
+        Ok((client_id, secret_out))
+    }
+
+    /// Returns the secret hex for a client (for one-time display after register).
+    pub fn secret_hex(&self, client_id: Uuid) -> Option<&str> {
+        self.get(client_id).map(|c| c.client_secret_hex.as_str())
     }
 
     pub fn set_enabled(&mut self, client_id: Uuid, enabled: bool) -> Result<(), ClientsError> {
@@ -229,10 +241,105 @@ fn validate_root_path(path: &str) -> Result<(), ClientsError> {
     Ok(())
 }
 
+
+fn generate_client_secret_hex() -> Result<String, ClientsError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ClientsError::Invalid("Entropy failure"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn validate_client_secret_hex(s: &str) -> Result<(), ClientsError> {
+    if s.is_empty() {
+        return Ok(()); // legacy
+    }
+    if s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err(ClientsError::Invalid("Invalid client secret"));
+    }
+    Ok(())
+}
+
+fn decode_hex_secret(s: &str) -> Result<[u8; 32], ClientsError> {
+    validate_client_secret_hex(s)?;
+    if s.is_empty() {
+        return Err(ClientsError::Invalid("Missing client secret"));
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
+            .map_err(|_| ClientsError::Invalid("Invalid client secret"))?;
+    }
+    Ok(out)
+}
+
+/// HMAC-SHA256 hex over `canonical` using client secret.
+pub fn sign_request_canonical(secret_hex: &str, canonical: &str) -> Result<String, ClientsError> {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let key = decode_hex_secret(secret_hex)?;
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&key)
+        .map_err(|_| ClientsError::Invalid("HMAC key"))?;
+    mac.update(canonical.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    Ok(tag.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn verify_request_signature(
+    secret_hex: &str,
+    canonical: &str,
+    sig_hex: &str,
+) -> Result<(), ClientsError> {
+    if secret_hex.is_empty() {
+        return Ok(()); // legacy unsigned
+    }
+    let expected = sign_request_canonical(secret_hex, canonical)?;
+    use subtle::ConstantTimeEq;
+    if expected.as_bytes().ct_eq(sig_hex.as_bytes()).into() {
+        Ok(())
+    } else {
+        Err(ClientsError::Invalid("Invalid signature"))
+    }
+}
+
+/// Build canonical payload for request_run signing.
+pub fn canonical_request_run(
+    client_id: &Uuid,
+    request_id: &Uuid,
+    bindings_json: &str,
+    command_json: &str,
+    cwd: &str,
+    timeout_ms: u64,
+    ts: u64,
+    nonce: &str,
+) -> String {
+    format!(
+        "v=1|type=request_run|client_id={client_id}|request_id={request_id}|bindings={bindings_json}|command={command_json}|cwd={cwd}|timeout_ms={timeout_ms}|ts={ts}|nonce={nonce}"
+    )
+}
+
 #[cfg(test)]
 mod vault_clients_tests {
     use super::*;
     use crate::store::ProfileStore;
+
+    #[test]
+    fn vault_client_hmac_roundtrip() {
+        let secret = generate_client_secret_hex().unwrap();
+        let canon = canonical_request_run(
+            &Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+            &Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap(),
+            "[]",
+            r#"["/bin/echo"]"#,
+            "/tmp",
+            1000,
+            1,
+            "abc",
+        );
+        let sig = sign_request_canonical(&secret, &canon).unwrap();
+        verify_request_signature(&secret, &canon, &sig).unwrap();
+        let bad = "00".repeat(32);
+        assert!(verify_request_signature(&secret, &canon, &bad).is_err());
+    }
 
     #[test]
     fn vault_field_ref_roundtrip() {
@@ -253,9 +360,10 @@ mod vault_clients_tests {
         let store = ProfileStore::open_in_dir(home.path()).unwrap();
         let mut reg = ClientRegistry::load(&store).unwrap();
         assert!(reg.clients.is_empty());
-        let id = reg
+        let (id, secret) = reg
             .register("demo skill", home.path().to_str().unwrap())
             .unwrap();
+        assert_eq!(secret.len(), 64);
         reg.save(&store).unwrap();
         let mut reg2 = ClientRegistry::load(&store).unwrap();
         assert_eq!(reg2.clients.len(), 1);

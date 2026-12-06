@@ -8,6 +8,7 @@ REQUEST_ID="${REQUEST_ID:-$(uuidgen | tr '[:upper:]' '[:lower:]')}"
 CWD="${CWD:-$(pwd -P)}"
 TIMEOUT_MS="${TIMEOUT_MS:-600000}"
 BINDINGS_JSON="${BINDINGS_JSON:-[]}"
+CLIENT_SECRET="${GRIPHOOK_CLIENT_SECRET:-}"
 
 if [[ ! -S "$SOCK" ]]; then
   echo "griphook: broker socket missing ($SOCK). Is Griphook running?" >&2
@@ -20,24 +21,51 @@ if [[ $# -lt 1 ]]; then
 fi
 
 CMD_JSON="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' -- "$@")"
-export SOCK CLIENT_ID REQUEST_ID CWD TIMEOUT_MS BINDINGS_JSON CMD_JSON
+export SOCK CLIENT_ID REQUEST_ID CWD TIMEOUT_MS BINDINGS_JSON CMD_JSON CLIENT_SECRET
 
 RESP="$(python3 - <<'PY'
-import json, os, socket
+import hashlib, hmac, json, os, secrets, socket, time
 
-body = json.dumps({
+bindings = json.loads(os.environ["BINDINGS_JSON"])
+command = json.loads(os.environ["CMD_JSON"])
+client_id = os.environ["CLIENT_ID"]
+request_id = os.environ["REQUEST_ID"]
+cwd = os.environ["CWD"]
+timeout_ms = int(os.environ["TIMEOUT_MS"])
+secret = os.environ.get("CLIENT_SECRET", "").strip()
+
+body = {
     "v": 1,
     "type": "request_run",
-    "client_id": os.environ["CLIENT_ID"],
-    "request_id": os.environ["REQUEST_ID"],
-    "bindings": json.loads(os.environ["BINDINGS_JSON"]),
-    "command": json.loads(os.environ["CMD_JSON"]),
-    "cwd": os.environ["CWD"],
-    "timeout_ms": int(os.environ["TIMEOUT_MS"]),
-}) + "\n"
+    "client_id": client_id,
+    "request_id": request_id,
+    "bindings": bindings,
+    "command": command,
+    "cwd": cwd,
+    "timeout_ms": timeout_ms,
+}
+
+if secret:
+    ts = int(time.time())
+    nonce = secrets.token_hex(8)
+    # Match serde_json::to_string spacing (space after : and ,)
+    bindings_json = json.dumps(bindings, separators=(", ", ": "))
+    command_json = json.dumps(command, separators=(", ", ": "))
+    canon = (
+        f"v=1|type=request_run|client_id={client_id}|request_id={request_id}"
+        f"|bindings={bindings_json}|command={command_json}|cwd={cwd}"
+        f"|timeout_ms={timeout_ms}|ts={ts}|nonce={nonce}"
+    )
+    key = bytes.fromhex(secret)
+    sig = hmac.new(key, canon.encode(), hashlib.sha256).hexdigest()
+    body["ts"] = ts
+    body["nonce"] = nonce
+    body["sig"] = sig
+
+payload = json.dumps(body) + "\n"
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(os.environ["SOCK"])
-s.sendall(body.encode())
+s.sendall(payload.encode())
 buf = b""
 while True:
     chunk = s.recv(4096)

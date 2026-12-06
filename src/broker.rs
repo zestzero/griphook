@@ -32,6 +32,10 @@ const DEFAULT_TIMEOUT_MS: u64 = 600_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_BINDINGS: usize = 32;
 const MAX_ARGV: usize = 64;
+const MAX_PENDING_TOTAL: usize = 8;
+const MAX_PENDING_PER_CLIENT: usize = 2;
+const MAX_RUNS_PER_CLIENT_PER_MIN: usize = 30;
+const SIG_MAX_SKEW_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -84,6 +88,10 @@ pub struct BrokerState {
     waiters: Vec<Waiter>,
     owner_uid: u32,
     profile_dir: PathBuf,
+    /// Recent request_run accept times for rate limiting (client_id, mono).
+    recent_requests: Vec<(Uuid, Instant)>,
+    /// When true, deny if peer process cwd is outside client root (macOS).
+    enforce_peer_cwd: bool,
 }
 
 impl BrokerState {
@@ -97,7 +105,36 @@ impl BrokerState {
             waiters: Vec::new(),
             owner_uid: unsafe { libc::geteuid() },
             profile_dir,
+            recent_requests: Vec::new(),
+            enforce_peer_cwd: true,
         }
+    }
+
+    fn rate_limit_ok(&mut self, client_id: Uuid, now: Instant) -> bool {
+        self.recent_requests
+            .retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(60));
+        let count = self
+            .recent_requests
+            .iter()
+            .filter(|(c, _)| *c == client_id)
+            .count();
+        if count >= MAX_RUNS_PER_CLIENT_PER_MIN {
+            return false;
+        }
+        self.recent_requests.push((client_id, now));
+        true
+    }
+
+    fn pending_limit_ok(&self, client_id: Uuid) -> bool {
+        if self.pending.len() >= MAX_PENDING_TOTAL {
+            return false;
+        }
+        let per = self
+            .pending
+            .iter()
+            .filter(|p| p.client_id == client_id)
+            .count();
+        per < MAX_PENDING_PER_CLIENT
     }
 
     fn purge_expired_grants(&mut self, now: Instant) {
@@ -240,6 +277,12 @@ impl Broker {
         self.state.lock().map(|g| g.grants.len()).unwrap_or(0)
     }
 
+    pub fn set_enforce_peer_cwd(&self, enforce: bool) {
+        if let Ok(mut g) = self.state.lock() {
+            g.enforce_peer_cwd = enforce;
+        }
+    }
+
     pub fn socket_path_hint(store: &ProfileStore) -> PathBuf {
         store.path_display().join(SOCK_NAME)
     }
@@ -295,6 +338,155 @@ fn broker_accept_loop(listener: UnixListener, state: Arc<Mutex<BrokerState>>, st
         let _ = std::fs::remove_file(g.profile_dir.join(SOCK_NAME));
     }
 }
+
+
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        // LOCAL_PEERPID = 0x002  (sys/socket.h SOL_LOCAL=0)
+        const SOL_LOCAL: libc::c_int = 0;
+        const LOCAL_PEERPID: libc::c_int = 2;
+        let mut pid: libc::pid_t = 0;
+        let mut len: libc::socklen_t = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                SOL_LOCAL,
+                LOCAL_PEERPID,
+                &mut pid as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc == 0 && pid > 0 {
+            return Some(pid as u32);
+        }
+    }
+    let _ = stream;
+    None
+}
+
+/// Best-effort peer cwd via libproc (macOS).
+fn peer_cwd_path(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        // PROC_PIDVNODEPATHINFO
+        #[repr(C)]
+        struct VnodePathInfo {
+            // simplified: we only need pvi_cdir.vip_path
+            // Use proc_pidpath style - actually for cwd use proc_pidinfo
+        }
+        unsafe extern "C" {
+            fn proc_pidinfo(
+                pid: libc::c_int,
+                flavor: libc::c_int,
+                arg: u64,
+                buffer: *mut libc::c_void,
+                buffersize: libc::c_int,
+            ) -> libc::c_int;
+        }
+        const PROC_PIDVNODEPATHINFO: libc::c_int = 9;
+        // struct proc_vnodepathinfo is large; allocate 3000 bytes
+        let mut buf = vec![0u8; 4096];
+        let n = unsafe {
+            proc_pidinfo(
+                pid as libc::c_int,
+                PROC_PIDVNODEPATHINFO,
+                0,
+                buf.as_mut_ptr() as *mut _,
+                buf.len() as libc::c_int,
+            )
+        };
+        if n <= 0 {
+            return None;
+        }
+        // Layout: two vnode_info_path; each vip starts with vnode_info then path[MAXPATHLEN=1024]
+        // offsetof cdir path: after first vnode_info (~ 152?) - use known layout:
+        // proc_vnodepathinfo { pvi_cdir: vnode_info_path, pvi_rdir: vnode_info_path }
+        // vnode_info_path { vip_vi: vnode_info, vip_path: [u8; 1024] }
+        // vnode_info size on arm64 macOS is typically 152 bytes (vi_stat + vi_type + ...)
+        // Safer approach: scan for absolute path string after first 128 bytes of cdir section.
+        // Official: vip_path is at offset of vnode_info within vnode_info_path.
+        // From Apple libproc.h: vnode_info is 152? Let's use PROC_PIDPATHINFO for exe only
+        // and skip cwd if layout uncertain — use open_np...
+        // Actually use `libproc` crate free approach: read via `proc_pidinfo` with correct struct.
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        #[repr(C)]
+        struct VinfoStat {
+            vst_dev: u32,
+            vst_mode: u16,
+            vst_nlink: u16,
+            vst_ino: u64,
+            vst_uid: u32,
+            vst_gid: u32,
+            vst_atime: i64,
+            vst_atimensec: i64,
+            vst_mtime: i64,
+            vst_mtimensec: i64,
+            vst_ctime: i64,
+            vst_ctimensec: i64,
+            vst_birthtime: i64,
+            vst_birthtimensec: i64,
+            vst_size: i64,
+            vst_blocks: i64,
+            vst_blksize: i32,
+            vst_flags: u32,
+            vst_gen: u32,
+            vst_rdev: u32,
+            vst_qspare: [i64; 2],
+        }
+        #[repr(C)]
+        struct VnodeInfo {
+            vi_stat: VinfoStat,
+            vi_type: i32,
+            vi_pad: i32,
+            vi_fsid: [i32; 2],
+        }
+        #[repr(C)]
+        struct VnodeInfoPath {
+            vip_vi: VnodeInfo,
+            vip_path: [u8; 1024],
+        }
+        #[repr(C)]
+        struct ProcVnodePathInfo {
+            pvi_cdir: VnodeInfoPath,
+            pvi_rdir: VnodeInfoPath,
+        }
+        assert!(std::mem::size_of::<ProcVnodePathInfo>() <= 4096);
+        let mut info = std::mem::MaybeUninit::<ProcVnodePathInfo>::zeroed();
+        let n = unsafe {
+            proc_pidinfo(
+                pid as libc::c_int,
+                PROC_PIDVNODEPATHINFO,
+                0,
+                info.as_mut_ptr() as *mut _,
+                std::mem::size_of::<ProcVnodePathInfo>() as libc::c_int,
+            )
+        };
+        if n as usize != std::mem::size_of::<ProcVnodePathInfo>() {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        let path_bytes = info.pvi_cdir.vip_path;
+        let end = path_bytes.iter().position(|&b| b == 0).unwrap_or(path_bytes.len());
+        if end == 0 {
+            return None;
+        }
+        let s = std::str::from_utf8(&path_bytes[..end]).ok()?;
+        return Some(PathBuf::from(s));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 
 fn peer_uid(stream: &UnixStream) -> Option<u32> {
     let mut uid: libc::uid_t = 0;
@@ -355,7 +547,8 @@ fn handle_client(mut stream: UnixStream, state: Arc<Mutex<BrokerState>>) -> Resu
         return Err(());
     }
 
-    let response = dispatch(req, state);
+    let peer_pid = peer_pid(&stream);
+    let response = dispatch(req, state, peer_pid);
     let _ = write_json(&mut stream, &response);
     Ok(())
 }
@@ -382,6 +575,14 @@ enum ClientRequest {
         cwd: String,
         #[serde(default)]
         timeout_ms: Option<u64>,
+        /// Unix seconds (required when client has a secret).
+        #[serde(default)]
+        ts: Option<u64>,
+        #[serde(default)]
+        nonce: Option<String>,
+        /// HMAC-SHA256 hex of canonical payload.
+        #[serde(default)]
+        sig: Option<String>,
     },
     RevokeGrant {
         v: u32,
@@ -399,7 +600,7 @@ impl ClientRequest {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 struct BindingIn {
     env: String,
     #[serde(rename = "ref")]
@@ -437,7 +638,7 @@ fn error_resp(request_id: Option<Uuid>, reason: &'static str) -> BrokerResponse 
     }
 }
 
-fn dispatch(req: ClientRequest, state: Arc<Mutex<BrokerState>>) -> BrokerResponse {
+fn dispatch(req: ClientRequest, state: Arc<Mutex<BrokerState>>, peer_pid: Option<u32>) -> BrokerResponse {
     match req {
         ClientRequest::Ping { v } => {
             if v != 1 {
@@ -494,6 +695,9 @@ fn dispatch(req: ClientRequest, state: Arc<Mutex<BrokerState>>) -> BrokerRespons
             command,
             cwd,
             timeout_ms,
+            ts,
+            nonce,
+            sig,
         } => {
             if v != 1 {
                 return error_resp(Some(request_id), "unsupported_version");
@@ -506,6 +710,10 @@ fn dispatch(req: ClientRequest, state: Arc<Mutex<BrokerState>>) -> BrokerRespons
                 command,
                 cwd,
                 timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+                ts,
+                nonce,
+                sig,
+                peer_pid,
             )
         }
     }
@@ -519,6 +727,10 @@ fn handle_request_run(
     command: Vec<String>,
     cwd: String,
     timeout_ms: u64,
+    ts: Option<u64>,
+    nonce: Option<String>,
+    sig: Option<String>,
+    peer_pid: Option<u32>,
 ) -> BrokerResponse {
     let timeout_ms = timeout_ms.min(MAX_TIMEOUT_MS).max(1);
 
@@ -541,14 +753,17 @@ fn handle_request_run(
         }
     }
 
-    let (client_name, root_path, unlocked, profile_dir) = {
-        let g = match state.lock() {
+    let (client_name, root_path, client_secret, profile_dir) = {
+        let mut g = match state.lock() {
             Ok(g) => g,
             Err(_) => return error_resp(Some(request_id), "internal"),
         };
         let Some(client) = g.clients.get(client_id).filter(|c| c.enabled) else {
             return error_resp(Some(request_id), "unregistered_client");
         };
+        let name = client.name.clone();
+        let root = client.root_path.clone();
+        let secret = client.client_secret_hex.clone();
         if !g.unlocked {
             return BrokerResponse {
                 v: 1,
@@ -561,14 +776,79 @@ fn handle_request_run(
                 run_log_id: None,
             };
         }
-        (
-            client.name.clone(),
-            client.root_path.clone(),
-            g.unlocked,
-            g.profile_dir.clone(),
-        )
+        let now = Instant::now();
+        if !g.rate_limit_ok(client_id, now) {
+            return error_resp(Some(request_id), "rate_limited");
+        }
+        (name, root, secret, g.profile_dir.clone())
     };
-    let _ = unlocked;
+
+    // HMAC when client has a secret (P2)
+    if !client_secret.is_empty() {
+        let Some(ts_v) = ts else {
+            return error_resp(Some(request_id), "missing_ts");
+        };
+        let Some(nonce_v) = nonce.as_ref().filter(|n| !n.is_empty() && n.len() <= 64) else {
+            return error_resp(Some(request_id), "missing_nonce");
+        };
+        let Some(sig_v) = sig.as_ref() else {
+            return error_resp(Some(request_id), "missing_sig");
+        };
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if now_secs.abs_diff(ts_v) > SIG_MAX_SKEW_SECS {
+            return error_resp(Some(request_id), "ts_skew");
+        }
+        let bindings_json = serde_json::to_string(&bindings).unwrap_or_else(|_| "[]".into());
+        let command_json = serde_json::to_string(&command).unwrap_or_else(|_| "[]".into());
+        let canon = crate::clients::canonical_request_run(
+            &client_id,
+            &request_id,
+            &bindings_json,
+            &command_json,
+            &cwd,
+            timeout_ms,
+            ts_v,
+            nonce_v,
+        );
+        if crate::clients::verify_request_signature(&client_secret, &canon, sig_v).is_err() {
+            audit_append(
+                &profile_dir,
+                "bad_signature",
+                &[
+                    ("client_id", client_id.to_string()),
+                    ("request_id", request_id.to_string()),
+                ],
+            );
+            return error_resp(Some(request_id), "bad_signature");
+        }
+    }
+
+    // Peer cwd under client root (macOS); optional enforce
+    let enforce_peer = state
+        .lock()
+        .map(|g| g.enforce_peer_cwd)
+        .unwrap_or(true);
+    if enforce_peer {
+        if let Some(pid) = peer_pid {
+            if let Some(peer_cwd) = peer_cwd_path(pid) {
+                if !path_under_prefix_path(&peer_cwd, Path::new(&root_path)) {
+                    audit_append(
+                        &profile_dir,
+                        "peer_cwd_denied",
+                        &[
+                            ("client_id", client_id.to_string()),
+                            ("request_id", request_id.to_string()),
+                            ("pid", pid.to_string()),
+                        ],
+                    );
+                    return error_resp(Some(request_id), "peer_cwd_outside_root");
+                }
+            }
+        }
+    }
 
     let cwd_canon = match canonicalize_under_root(&cwd, &root_path) {
         Ok(p) => p,
@@ -605,6 +885,9 @@ fn handle_request_run(
                 Ok(g) => g,
                 Err(_) => return error_resp(Some(request_id), "internal"),
             };
+            if !g.pending_limit_ok(client_id) {
+                return error_resp(Some(request_id), "too_many_pending");
+            }
             g.pending.push(PendingApproval {
                 request_id,
                 client_id,
@@ -1092,7 +1375,8 @@ mod vault_broker_tests {
         let mut clients = ClientRegistry::default();
         let cid = clients
             .register("t", proj.to_str().unwrap())
-            .unwrap();
+            .unwrap()
+            .0;
         clients.save(&store).unwrap();
         let broker = Broker::start(&store, clients).unwrap();
         let path = Broker::socket_path_hint(&store);
@@ -1183,11 +1467,16 @@ mod vault_broker_tests {
         let ref_s = field_ref(item_id, field_id);
 
         let mut clients = ClientRegistry::default();
-        let cid = clients.register("demo", proj.to_str().unwrap()).unwrap();
+        let (cid, secret) = clients.register("demo", proj.to_str().unwrap()).unwrap();
+        let _ = secret; // e2e uses legacy path if we clear secret below
+        if let Some(c) = clients.clients.iter_mut().find(|c| c.client_id == cid) {
+            c.client_secret_hex.clear(); // test unsigned path
+        }
         clients.save(&session.store).unwrap();
 
         let broker = Broker::start(&session.store, clients).unwrap();
         broker.set_unlocked_profile(session.unlocked.as_ref().unwrap().profile.clone());
+        broker.set_enforce_peer_cwd(false);
 
         let path = Broker::socket_path_hint(&session.store);
         thread::sleep(Duration::from_millis(80));
@@ -1256,6 +1545,190 @@ mod vault_broker_tests {
 
         broker.lock_down();
         assert_eq!(broker.grant_count(), 0);
+        drop(broker);
+    }
+
+    #[test]
+    fn vault_broker_protocol_fuzz_malformed() {
+        let home = private_temp();
+        let store = ProfileStore::open_in_dir(home.path()).unwrap();
+        let broker = Broker::start(&store, ClientRegistry::default()).unwrap();
+        let path = Broker::socket_path_hint(&store);
+        thread::sleep(Duration::from_millis(50));
+        let big = "x".repeat(300_000);
+        let cases = [
+            "",
+            "{",
+            "null",
+            "[]",
+            r#"{"v":1}"#,
+            r#"{"v":1,"type":"nope"}"#,
+            r#"{"v":99,"type":"ping"}"#,
+            big.as_str(),
+        ];
+        for case in cases {
+            let Ok(mut stream) = UnixStream::connect(&path) else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+            let _ = stream.write_all(case.as_bytes());
+            let _ = stream.write_all(b"\n");
+            let mut buf = String::new();
+            use std::io::BufRead;
+            let _ = std::io::BufReader::new(stream).read_line(&mut buf);
+            if !buf.is_empty() {
+                let _ = serde_json::from_str::<serde_json::Value>(&buf);
+            }
+        }
+        drop(broker);
+    }
+
+    #[test]
+    fn vault_broker_signed_request_and_bad_sig() {
+        use crate::clients::{canonical_request_run, sign_request_canonical};
+        use crate::session::Session;
+
+        let home = private_temp();
+        let proj = home.path().join("app");
+        std::fs::create_dir_all(&proj).unwrap();
+        let store = ProfileStore::open_in_dir(home.path()).unwrap();
+        let mut session = Session::bootstrap(store);
+        session
+            .create_profile(b"test-passphrase-15+", b"test-passphrase-15+")
+            .unwrap();
+        let mut clients = ClientRegistry::default();
+        let (cid, secret) = clients.register("s", proj.to_str().unwrap()).unwrap();
+        clients.save(&session.store).unwrap();
+        let broker = Broker::start(&session.store, clients).unwrap();
+        broker.set_unlocked_profile(session.unlocked.as_ref().unwrap().profile.clone());
+        broker.set_enforce_peer_cwd(false);
+        let path = Broker::socket_path_hint(&session.store);
+        thread::sleep(Duration::from_millis(50));
+
+        let request_id = Uuid::parse_str("00000000-0000-4000-8000-0000000000bb").unwrap();
+        let cmd = vec!["/bin/echo".to_string(), "hi".to_string()];
+        let cwd = proj.to_str().unwrap().to_string();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let bindings_json = "[]";
+        let command_json = serde_json::to_string(&cmd).unwrap();
+
+        let body_bad = serde_json::json!({
+            "v": 1,
+            "type": "request_run",
+            "client_id": cid,
+            "request_id": request_id,
+            "bindings": [],
+            "command": cmd,
+            "cwd": cwd,
+            "timeout_ms": 5000,
+            "ts": ts,
+            "nonce": "n1",
+            "sig": "00".repeat(32),
+        });
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(body_bad.to_string().as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        let mut buf = String::new();
+        use std::io::BufRead;
+        std::io::BufReader::new(stream).read_line(&mut buf).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&buf).unwrap();
+        assert_eq!(v["reason"], "bad_signature", "{buf}");
+
+        let request_id2 = Uuid::parse_str("00000000-0000-4000-8000-0000000000bc").unwrap();
+        let canon2 = canonical_request_run(
+            &cid, &request_id2, bindings_json, &command_json, &cwd, 5000, ts, "n2",
+        );
+        let good_sig2 = sign_request_canonical(&secret, &canon2).unwrap();
+        let body_ok = serde_json::json!({
+            "v": 1,
+            "type": "request_run",
+            "client_id": cid,
+            "request_id": request_id2,
+            "bindings": [],
+            "command": cmd,
+            "cwd": cwd,
+            "timeout_ms": 5000,
+            "ts": ts,
+            "nonce": "n2",
+            "sig": good_sig2,
+        });
+        let path2 = path.clone();
+        let body_s = body_ok.to_string();
+        let thr = thread::spawn(move || {
+            let mut stream = UnixStream::connect(&path2).unwrap();
+            stream.write_all(body_s.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            let mut buf = String::new();
+            use std::io::BufRead;
+            std::io::BufReader::new(stream).read_line(&mut buf).unwrap();
+            buf
+        });
+        let mut ok = false;
+        for _ in 0..100 {
+            if let Some(pend) = broker.pending_approvals().first() {
+                broker.decide(pend.request_id, Decision::Deny);
+                ok = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ok, "signed request should reach approval");
+        let resp = thr.join().unwrap();
+        assert!(resp.contains("denied"), "{resp}");
+        drop(broker);
+    }
+
+    #[test]
+    fn vault_broker_rate_limit_pending() {
+        use crate::session::Session;
+        let home = private_temp();
+        let proj = home.path().join("app");
+        std::fs::create_dir_all(&proj).unwrap();
+        let store = ProfileStore::open_in_dir(home.path()).unwrap();
+        let mut session = Session::bootstrap(store);
+        session
+            .create_profile(b"test-passphrase-15+", b"test-passphrase-15+")
+            .unwrap();
+        let mut clients = ClientRegistry::default();
+        let (cid, _sec) = clients.register("r", proj.to_str().unwrap()).unwrap();
+        if let Some(c) = clients.clients.iter_mut().find(|c| c.client_id == cid) {
+            c.client_secret_hex.clear();
+        }
+        clients.save(&session.store).unwrap();
+        let broker = Broker::start(&session.store, clients).unwrap();
+        broker.set_unlocked_profile(session.unlocked.as_ref().unwrap().profile.clone());
+        broker.set_enforce_peer_cwd(false);
+        let path = Broker::socket_path_hint(&session.store);
+        thread::sleep(Duration::from_millis(50));
+
+        let mut handles = vec![];
+        for i in 0..4u8 {
+            let path2 = path.clone();
+            let proj_s = proj.to_str().unwrap().to_string();
+            handles.push(thread::spawn(move || {
+                let body = format!(
+                    r#"{{"v":1,"type":"request_run","client_id":"{cid}","request_id":"00000000-0000-4000-8000-0000000000{i:02x}","bindings":[],"command":["/bin/echo","x"],"cwd":"{proj_s}","timeout_ms":5000}}"#
+                );
+                let mut stream = UnixStream::connect(&path2).ok()?;
+                stream.write_all(body.as_bytes()).ok()?;
+                stream.write_all(b"\n").ok()?;
+                let mut buf = String::new();
+                use std::io::BufRead;
+                std::io::BufReader::new(stream).read_line(&mut buf).ok()?;
+                Some(buf)
+            }));
+        }
+        thread::sleep(Duration::from_millis(400));
+        let n = broker.pending_approvals().len();
+        assert!(n <= MAX_PENDING_PER_CLIENT, "pending={n}");
+        // Collect responses after deny
+        for pend in broker.pending_approvals() {
+            broker.decide(pend.request_id, Decision::Deny);
+        }
+        for h in handles {
+            let _ = h.join();
+        }
         drop(broker);
     }
 

@@ -132,7 +132,7 @@ Owner registers a **client** in Griphook UI:
 2. Broker checks registration `enabled`.
 3. Broker checks peer **UID == owner UID** (local only).
 4. Optional best-effort: peer process current directory or executable path is under `root_path` when platform APIs allow; if check unavailable, rely on approval UX + registration honesty.
-5. **Not v1:** cryptographic client keys (listed as P2 hardening).
+5. **P2:** each client gets a 32-byte secret (hex). request_run must include ts, nonce, and sig = HMAC-SHA256(secret, canonical). Legacy empty secret skips verify. Peer cwd (macOS) optionally enforced under root_path. Pending <=2/client and <=8 total; <=30 runs/client/min.
 
 Unregister / disable client immediately drops grants for that client.
 
@@ -274,7 +274,7 @@ Socket path (macOS): `~/.griphook/broker.sock` (mode `0600`), newline-terminated
 | **P1a** | Client registration UI + persisted clients; Copy ref on fields | **Done** |
 | **P1b** | Unix socket broker: ping, request_run, approval UI, RAM grants, runner | **Done** (vault_broker_* tests) |
 | **P1c** | Audit log polish; lock clears grants; skill pack wired | **Done** (audit.log + vault_broker_* e2e + skills/griphook-resolve) |
-| **P2** | Peer path checks, rate-limit approval spam, client signing, fuzz protocol | Hardening notes |
+| **P2** | Peer path checks, rate-limit approval spam, client signing, fuzz protocol | **Done** (HMAC secrets, peer cwd, rate limits, fuzz tests) |
 
 **Implementation must not start P1 until this file is accepted as the working spec** (this revision is the approved design from product conversation 2026-12-06).
 
@@ -312,3 +312,15 @@ Griphook becomes a **local password manager** plus a **permissioned resolve/run 
 Owner-only append-only `~/.griphook/audit.log` (mode `0600`). Events: `lock`, `denied`, `run_ok`, `run_error`.
 
 Fields are metadata only (`request_id`, `client_id`, `argv0`, `cwd`, `exit_code`, env **names**, never secret values or field plaintext).
+
+---
+
+## 17. P2 hardening notes
+
+| Control | Behavior |
+|---------|----------|
+| **HMAC client secret** | Generated at register; shown once in UI. Canonical: v=1|type=request_run|client_id=…|request_id=…|bindings=…|command=…|cwd=…|timeout_ms=…|ts=…|nonce=… |
+| **ts skew** | ±300s |
+| **Peer cwd** | LOCAL_PEERPID + proc_pidinfo; deny if outside root when enforce_peer_cwd (default on) |
+| **Rate limits** | too_many_pending, rate_limited |
+| **Audit** | bad_signature, peer_cwd_denied |

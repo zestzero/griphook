@@ -56,6 +56,8 @@ pub struct GriphookApp {
     new_client_name: String,
     new_client_path: String,
     clients_error: Option<String>,
+    /// Shown once after registration (HMAC client secret).
+    last_client_secret: Option<String>,
     broker: Option<Broker>,
     broker_warning: Option<String>,
 }
@@ -87,6 +89,7 @@ impl GriphookApp {
             new_client_name: String::new(),
             new_client_path: String::new(),
             clients_error: None,
+            last_client_secret: None,
             broker: None,
             broker_warning: None,
         };
@@ -799,6 +802,26 @@ impl GriphookApp {
                 if let Some(err) = &self.clients_error {
                     ui.label(theme::error_text(err.clone()));
                 }
+                if let Some(sec) = &self.last_client_secret {
+                    ui.label(theme::warn_text(
+                        "Client secret (copy once; used to sign request_run):",
+                    ));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(sec.as_str())
+                                .monospace()
+                                .size(11.0)
+                                .color(theme::INK),
+                        )
+                        .selectable(true),
+                    );
+                    if theme::ghost_button(ui, "Copy secret").clicked() {
+                        let _ = copy_text_to_clipboard(sec);
+                    }
+                    if theme::ghost_button(ui, "Dismiss secret").clicked() {
+                        self.last_client_secret = None;
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut self.new_client_name)
@@ -855,14 +878,17 @@ impl GriphookApp {
         if register {
             if let Some(s) = self.session.as_mut() {
                 match s.clients.register(&self.new_client_name, &self.new_client_path) {
-                    Ok(id) => {
+                    Ok((id, secret)) => {
                         if let Err(e) = s.clients.save(&s.store) {
                             self.clients_error = Some(e.to_string());
                         } else {
                             self.new_client_name.clear();
                             self.new_client_path.clear();
                             self.clients_error = None;
-                            s.status = Some(format!("Registered client {id}"));
+                            s.status = Some(format!(
+                                "Registered client {id} — copy secret now (not shown again)"
+                            ));
+                            self.last_client_secret = Some(secret);
                             if let Some(b) = &self.broker {
                                 b.set_clients(s.clients.clone());
                             }

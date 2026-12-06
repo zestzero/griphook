@@ -76,3 +76,10 @@ Use `skills/griphook-resolve/request_run.sh` (see repo) or call the socket from 
    `["/path/to/npm","test"]` (absolute npm), `cwd` = project root.
 4. Human clicks **Allow** in Griphook.
 5. Skill checks `exit_code` only; does not print env.
+
+
+## P2 signing
+
+Set `GRIPHOOK_CLIENT_SECRET` (64 hex chars from registration). Include `ts`, `nonce`, `sig` on `request_run`.
+`sig` = HMAC-SHA256(secret, canonical) where canonical matches broker-design §17 (serde JSON spacing in bindings/command).
+`request_run.sh` signs automatically when the secret env is set.
