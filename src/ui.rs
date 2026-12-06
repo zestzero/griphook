@@ -439,57 +439,61 @@ impl GriphookApp {
                     theme::list_pane_frame().show(ui, |ui| {
                         ui.set_width(list_w);
                         ui.set_min_height(ui.available_height());
-                        ui.label(theme::meta(format!("{} items", hits.len())));
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("new_cat")
-                                .selected_text(self.new_item_category.label())
-                                .show_ui(ui, |ui| {
-                                    for c in Category::all() {
-                                        ui.selectable_value(
-                                            &mut self.new_item_category,
-                                            c,
-                                            c.label(),
-                                        );
-                                    }
-                                });
-                            ui.add(
-                                TextEdit::singleline(&mut self.new_item_title)
-                                    .hint_text("Title")
-                                    .desired_width((list_w - 120.0).clamp(80.0, 180.0)),
-                            );
-                            if theme::primary_button(ui, "New").clicked() {
-                                actions.push(Action::NewItem);
-                            }
-                        });
-                        ui.add_space(10.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("item_list")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if hits.is_empty() {
-                                    ui.label(theme::body("No items"));
-                                    ui.label(theme::meta(
-                                        "Create one above, or pick another vault tab.",
-                                    ));
-                                } else {
-                                    for h in &hits {
-                                        let selected = selected_item == Some(h.item_id);
-                                        let subtitle = format!(
-                                            "{} · {} · {}",
-                                            h.category.label(),
-                                            h.vault_name,
-                                            h.short_id
-                                        );
-                                        if theme::list_row(ui, selected, &h.title, &subtitle)
-                                            .clicked()
-                                        {
-                                            actions.push(Action::SelectItem(h.item_id));
+                        // Parent is horizontal_top; force column layout for the list pane.
+                        ui.vertical(|ui| {
+                            ui.label(theme::meta(format!("{} items", hits.len())));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("new_cat")
+                                    .selected_text(self.new_item_category.label())
+                                    .show_ui(ui, |ui| {
+                                        for c in Category::all() {
+                                            ui.selectable_value(
+                                                &mut self.new_item_category,
+                                                c,
+                                                c.label(),
+                                            );
                                         }
-                                        ui.add_space(6.0);
-                                    }
+                                    });
+                                let title_w = (ui.available_width() - 72.0).max(80.0);
+                                ui.add(
+                                    TextEdit::singleline(&mut self.new_item_title)
+                                        .hint_text("Title")
+                                        .desired_width(title_w),
+                                );
+                                if theme::primary_button(ui, "New").clicked() {
+                                    actions.push(Action::NewItem);
                                 }
                             });
+                            ui.add_space(10.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("item_list")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if hits.is_empty() {
+                                        ui.label(theme::body("No items"));
+                                        ui.label(theme::meta(
+                                            "Create one above, or pick another vault tab.",
+                                        ));
+                                    } else {
+                                        for h in &hits {
+                                            let selected = selected_item == Some(h.item_id);
+                                            let subtitle = format!(
+                                                "{} · {} · {}",
+                                                h.category.label(),
+                                                h.vault_name,
+                                                h.short_id
+                                            );
+                                            if theme::list_row(ui, selected, &h.title, &subtitle)
+                                                .clicked()
+                                            {
+                                                actions.push(Action::SelectItem(h.item_id));
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    }
+                                });
+                        });
                     });
 
                     theme::v_splitter(
@@ -503,19 +507,22 @@ impl GriphookApp {
                     theme::detail_pane_frame().show(ui, |ui| {
                         ui.set_width(detail_w);
                         ui.set_min_height(ui.available_height());
-                        if self.draft.is_some() {
-                            self.ui_editor(ui, clocks);
-                        } else if let Some(item_id) =
-                            self.session.as_ref().and_then(|s| s.selected_item)
-                        {
-                            self.ui_item_view(ui, item_id, clocks);
-                        } else {
-                            ui.add_space(24.0);
-                            ui.label(theme::section("Select an item"));
-                            ui.label(theme::meta(
-                                "Choose a row on the left. Secrets stay masked until Reveal.",
-                            ));
-                        }
+                        // Parent is horizontal_top; force column layout for the detail pane.
+                        ui.vertical(|ui| {
+                            if self.draft.is_some() {
+                                self.ui_editor(ui, clocks);
+                            } else if let Some(item_id) =
+                                self.session.as_ref().and_then(|s| s.selected_item)
+                            {
+                                self.ui_item_view(ui, item_id, clocks);
+                            } else {
+                                ui.add_space(24.0);
+                                ui.label(theme::section("Select an item"));
+                                ui.label(theme::meta(
+                                    "Choose a row on the left. Secrets stay masked until Reveal.",
+                                ));
+                            }
+                        });
                     });
                 });
             });
@@ -1073,7 +1080,10 @@ impl GriphookApp {
         }));
         ui.add_space(8.0);
         ui.label(theme::meta("Title"));
-        ui.text_edit_singleline(&mut draft.item.title);
+        ui.add(
+            TextEdit::singleline(&mut draft.item.title)
+                .desired_width(ui.available_width()),
+        );
 
         let revealing_field = self.session.as_ref().and_then(|s| {
             s.reveal.as_ref().and_then(|r| {
@@ -1095,6 +1105,7 @@ impl GriphookApp {
         ui.add_space(8.0);
         for (idx, field) in draft.item.fields.iter_mut().enumerate() {
             theme::nested_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(
                     egui::RichText::new(&field.label)
                         .size(12.0)
