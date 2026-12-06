@@ -1,19 +1,22 @@
 # Griphook
 
-Local macOS desktop app for managing encrypted credential vaults. One profile, multiple vaults, one unified item model (logins, API credentials, SSH keys, secure notes). Human-only: no agent API, CLI, network, export endpoint, or mediated secret access.
+Local macOS password manager for encrypted credentials, with a **human-first** unlock model and a planned **permissioned broker** so other projects and agent skills can use **references** (not raw secrets)—always after **owner approval**.
 
-Data lives under `~/.griphook` for the effective user account, sealed with Argon2id and XChaCha20-Poly1305. Run untrusted AI agents under a separate standard macOS account (or a VM) that cannot see this session, clipboard, or files. App lock does not protect a same-UID agent.
+Data lives under `~/.griphook` (effective UID home), sealed with Argon2id and XChaCha20-Poly1305. Untrusted AI agents should run as a **separate macOS user** (or VM). App lock does not stop a same-UID attacker.
+
+**Direction:** protect credentials from silent AI access; integrate via `griphook:v1/…` refs + local broker + TTL-scoped grants. Details: [docs/broker-design.md](docs/broker-design.md).
 
 ## Status
 
-Apple Silicon macOS is the first target. Lost passphrase cannot be recovered.
+Apple Silicon macOS first. Lost passphrase cannot be recovered. Broker phases are designed; implement per that spec.
 
 ## Documentation
 
-- [Design system](DESIGN.md) — dark + lime, vault tabs, master–detail
-- [Architecture & agent boundary](docs/architecture-and-agent-boundary.md) — why AI cannot read secrets; future mediated use
-- [Update delivery](docs/update-delivery.md) — patch/update options (explore only)
-- [Development setup](docs/development-setup.md) — toolchain, build, test, run
+- [Broker design](docs/broker-design.md) — permissioned refs, clients, grants, runner
+- [Architecture & agent boundary](docs/architecture-and-agent-boundary.md)
+- [Design system](DESIGN.md) — UI (dark + lime, tabs, master–detail)
+- [Update delivery](docs/update-delivery.md) — patch options (explore)
+- [Development setup](docs/development-setup.md)
 
 More guides land under [`docs/`](docs/) over time.
 

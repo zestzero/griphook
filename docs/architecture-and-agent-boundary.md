@@ -1,15 +1,10 @@
 # Architecture and the agent boundary
 
-How Griphook keeps credentials away from AI agents today, and what a **future** design would need if an agent must *use* secrets without the model (or a same-UID helper) reading them in the clear.
+How Griphook keeps credentials away from AI agents, and how a **permissioned local broker** lets other projects/skills use secrets **without** giving plaintext to the model.
 
-This document is technical explanation only. **v1 ships human-only:** no agent API, CLI, network listener, plugin, or mediated fetch path in the binary.
+**v1 storage** remains sealed and human-unlocked. **Broker direction (approved):** see [broker-design.md](broker-design.md) — refs + registered clients + UI approval (TTL/scope) + Griphook-owned runner. Until broker phases ship, the binary may still be GUI-only; this doc states the target boundary.
 
-## System shape (v1)
-
-```text
-┌─────────────────────────────────────────────────────────────┐
-│ Owner macOS session (trusted)                               │
-│  ┌─────────────┐   unlock/mutate    ┌─────────────────────┐ │
+## System shape (target)
 │  │ eframe UI   │ ←────────────────→ │ session (in RAM)    │ │
 │  │ human only  │                    │ key + Profile JSON  │ │
 │  └─────────────┘                    └──────────┬──────────┘ │
@@ -176,6 +171,6 @@ See [update-delivery.md](update-delivery.md). A web or hot-patched UI that can r
 |----------|-----------|
 | How does Griphook stop AI from reading secrets? | No agent API + OS user separation + sealed file + short-lived in-memory key + UI anti-exfil. Same-UID agents are out of scope. |
 | Can AI use encrypted `profile.ghv` to do work? | Not by itself. Ciphertext is inert without passphrase + a trusted decrypt-and-use broker. |
-| How would AI-assisted tasks work later? | Mediate **operations** with opaque handles and owner policy; never put raw secrets in the model. |
+| How do projects/skills use secrets? | Hold `griphook:v1/…` refs; call local broker `request_run`; owner approves TTL-scoped grants; runner injects env; responses never include secrets. |
 
-Human-only v1 is the strong default until that broker and policy are designed and approved as a separate delivery.
+Broker policy is specified in [broker-design.md](broker-design.md). Storage stays sealed; skills use refs + approval, not plaintext.
