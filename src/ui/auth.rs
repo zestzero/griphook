@@ -7,7 +7,7 @@ use crate::theme;
 
 use super::app::App;
 use super::message::Message;
-use super::widgets::{plain_input, secure_input};
+use super::widgets::secure_input;
 
 pub fn view_shell_loading<'a>() -> Element<'a, Message> {
     auth_shell(column![

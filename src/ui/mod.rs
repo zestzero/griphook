@@ -15,7 +15,7 @@ mod widgets;
 pub use app::App;
 
 use iced::widget::stack;
-use iced::{Element, Subscription, Task, Theme};
+use iced::{Element, Subscription, Task};
 use iced::{Size, window};
 
 use app::Screen;
@@ -70,7 +70,6 @@ fn view(app: &App) -> Element<'_, Message> {
 
 fn subscription(app: &App) -> Subscription<Message> {
     use iced::time;
-    use std::time::Duration;
 
     let tick = time::every(app.next_tick_delay()).map(|_| Message::Tick);
     let win = window::events().map(|(_, evt)| Message::Window(evt));

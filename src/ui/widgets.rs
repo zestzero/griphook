@@ -1,9 +1,28 @@
 //! Shared iced widgets (no secrets out).
 
-use iced::widget::{text, text_input};
+use iced::widget::{row, text, text_input, Space};
 use iced::{Element, Length};
 
 use crate::theme;
+
+/// Input vs trailing space portions for ~[`theme::FIELD_WIDTH_FRAC`] of parent row width.
+fn field_width_portions() -> (u16, u16) {
+    const DENOM: u16 = 10;
+    let input = (theme::FIELD_WIDTH_FRAC * f32::from(DENOM)).round() as u16;
+    (input, DENOM.saturating_sub(input))
+}
+
+fn field_row<'a, Message: Clone + 'a>(
+    input: iced::widget::TextInput<'a, Message>,
+) -> Element<'a, Message> {
+    let (inp, gap) = field_width_portions();
+    row![
+        input.width(Length::FillPortion(inp)),
+        Space::new().width(Length::FillPortion(gap)),
+    ]
+    .width(Length::Fill)
+    .into()
+}
 
 pub fn zeroize_string(s: &mut String) {
     use zeroize::Zeroize;
@@ -26,11 +45,11 @@ pub fn plain_input<'a, Message: Clone + 'a>(
     placeholder: &'a str,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    text_input(placeholder, value)
-        .on_input(on_change)
-        .padding(8)
-        .width(Length::FillPortion(8))
-        .into()
+    field_row(
+        text_input(placeholder, value)
+            .on_input(on_change)
+            .padding(8),
+    )
 }
 
 pub fn secure_input<'a, Message: Clone + 'a>(
@@ -38,12 +57,20 @@ pub fn secure_input<'a, Message: Clone + 'a>(
     placeholder: &'a str,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    text_input(placeholder, value)
-        .on_input(on_change)
-        .secure(true)
-        .padding(8)
-        .width(Length::FillPortion(8))
-        .into()
+    field_row(
+        text_input(placeholder, value)
+            .on_input(on_change)
+            .secure(true)
+            .padding(8),
+    )
+}
+
+pub fn multiline_input<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    plain_input(value, placeholder, on_change)
 }
 
 pub fn field_input<'a, Message: Clone + 'a>(

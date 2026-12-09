@@ -1,6 +1,6 @@
 //! Item create/edit form.
 
-use iced::widget::{column, row, scrollable, text, text_input, Space};
+use iced::widget::{column, row, scrollable, text, Space};
 use iced::{Element, Length};
 
 use crate::model::{Category, FieldKind};
@@ -8,7 +8,7 @@ use crate::theme;
 
 use super::app::App;
 use super::message::Message;
-use super::widgets::{field_input, plain_input, secret_mask};
+use super::widgets::{field_input, multiline_input, plain_input, secret_mask};
 
 pub fn view_editor<'a>(app: &'a App) -> Element<'a, Message> {
     let Some(draft) = app.draft.as_ref() else {
@@ -120,13 +120,11 @@ fn view_field<'a>(
                 ]);
         }
     } else if field.kind.is_multiline() {
-        let val = field.value.as_str().to_string();
-        block = block.push(
-            text_input("Value", &val)
-                .on_input(move |v| Message::EditorField { idx, value: v })
-                .padding(8)
-                .width(Length::FillPortion(8)),
-        );
+        block = block.push(multiline_input(
+            field.value.as_str(),
+            "Value",
+            move |v| Message::EditorField { idx, value: v },
+        ));
         let mut actions = row![
             theme::ghost_btn("Paste").on_press(Message::EditorPasteField(idx)),
         ]
