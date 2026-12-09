@@ -1,152 +1,134 @@
-//! Broker client registration window.
+//! Broker clients window.
 
-use eframe::egui::{self, TextEdit, Ui};
-use uuid::Uuid;
+use iced::widget::{column, row, scrollable, text, Space};
+use iced::Element;
 
 use crate::theme;
 
-use super::widgets::copy_text_to_clipboard;
-use super::GriphookApp;
+use super::app::App;
+use super::message::Message;
+use super::widgets::plain_input;
 
-impl GriphookApp {
-    pub(crate) fn ui_clients(&mut self, ui: &mut Ui) {
-        let mut close = false;
-        let mut register = false;
-        let mut toggle: Option<(Uuid, bool)> = None;
-        let mut remove: Option<Uuid> = None;
+pub fn view_clients<'a>(app: &'a App) -> Option<Element<'a, Message>> {
+    if !app.show_clients {
+        return None;
+    }
 
-        let clients_snapshot = self
-            .session
-            .as_ref()
-            .map(|s| s.clients.clients.clone())
-            .unwrap_or_default();
+    let clients_snapshot = app
+        .session
+        .as_ref()
+        .map(|s| s.clients.clients.clone())
+        .unwrap_or_default();
 
-        egui::Window::new("Broker clients")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(520.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(theme::meta(
-                    "Register a project path so skills can request runs. Secrets never leave Griphook without approval (broker P1b+).",
-                ));
-                ui.add_space(8.0);
-                if let Some(err) = &self.clients_error {
-                    ui.label(theme::error_text(err.clone()));
-                }
-                if let Some(sec) = &self.last_client_secret {
-                    ui.label(theme::warn_text(
-                        "Client secret (copy once; used to sign request_run):",
-                    ));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(sec.as_str())
-                                .monospace()
-                                .size(11.0)
-                                .color(theme::INK),
-                        )
-                        .selectable(true),
-                    );
-                    if theme::ghost_button(ui, "Copy secret").clicked() {
-                        let _ = copy_text_to_clipboard(sec);
-                    }
-                    if theme::ghost_button(ui, "Dismiss secret").clicked() {
-                        self.last_client_secret = None;
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.new_client_name)
-                            .hint_text("Name (e.g. my-app skill)")
-                            .desired_width(180.0),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut self.new_client_path)
-                            .hint_text("/absolute/project/path")
-                            .desired_width(260.0),
-                    );
-                    if theme::primary_button(ui, "Register").clicked() {
-                        register = true;
-                    }
-                });
-                ui.add_space(10.0);
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    if clients_snapshot.is_empty() {
-                        ui.label(theme::body("No clients yet"));
-                    }
-                    for c in &clients_snapshot {
-                        theme::nested_frame().show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(&c.name)
-                                    .strong()
-                                    .color(theme::INK),
-                            );
-                            ui.label(theme::meta(format!("id {}", c.client_id)));
-                            ui.label(theme::meta(&c.root_path));
-                            ui.label(theme::meta(if c.enabled {
-                                "enabled"
-                            } else {
-                                "disabled"
-                            }));
-                            ui.horizontal(|ui| {
-                                let label = if c.enabled { "Disable" } else { "Enable" };
-                                if theme::ghost_button(ui, label).clicked() {
-                                    toggle = Some((c.client_id, !c.enabled));
-                                }
-                                if theme::danger_button(ui, "Remove").clicked() {
-                                    remove = Some(c.client_id);
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-                    }
-                });
-                ui.add_space(8.0);
-                if theme::secondary_button(ui, "Close").clicked() {
-                    close = true;
-                }
-            });
+    let mut col = column![
+        theme::meta(
+            "Register a project path so skills can request runs. Secrets never leave Griphook without approval.",
+        ),
+    ]
+    .spacing(8);
 
-        if register {
-            if let Some(s) = self.session.as_mut() {
-                match s.clients.register(&self.new_client_name, &self.new_client_path) {
-                    Ok((id, secret)) => {
-                        if let Err(e) = s.clients.save(&s.store) {
-                            self.clients_error = Some(e.to_string());
-                        } else {
-                            self.new_client_name.clear();
-                            self.new_client_path.clear();
-                            self.clients_error = None;
-                            s.status = Some(format!(
-                                "Registered client {id} — copy secret now (not shown again)"
-                            ));
-                            self.last_client_secret = Some(secret);
-                            if let Some(b) = &self.broker {
-                                b.set_clients(s.clients.clone());
-                            }
-                        }
-                    }
-                    Err(e) => self.clients_error = Some(e.to_string()),
-                }
-            }
-        }
-        if let Some((id, en)) = toggle {
-            if let Some(s) = self.session.as_mut() {
-                if let Err(e) = s.clients.set_enabled(id, en).and_then(|_| s.clients.save(&s.store))
-                {
-                    self.clients_error = Some(e.to_string());
-                }
-            }
-        }
-        if let Some(id) = remove {
-            if let Some(s) = self.session.as_mut() {
-                if let Err(e) = s.clients.remove(id).and_then(|_| s.clients.save(&s.store)) {
-                    self.clients_error = Some(e.to_string());
-                }
-            }
-        }
-        if close {
-            self.show_clients = false;
-            self.clients_error = None;
+    if let Some(err) = &app.clients_error {
+        col = col.push(theme::error_line(err.clone()));
+    }
+    if let Some(sec) = &app.last_client_secret {
+        col = col
+            .push(theme::warn_line(
+                "Client secret (copy once; used to sign request_run):",
+            ))
+            .push(text(sec.as_str()).size(11))
+            .push(row![
+                theme::ghost_btn("Copy secret").on_press(Message::CopyClientSecret),
+                theme::ghost_btn("Dismiss secret").on_press(Message::DismissClientSecret),
+            ]);
+    }
+
+    col = col.push(
+        row![
+            plain_input(
+                &app.new_client_name,
+                "Name (e.g. my-app skill)",
+                Message::ClientName,
+            ),
+            plain_input(
+                &app.new_client_path,
+                "/absolute/project/path",
+                Message::ClientPath,
+            ),
+            theme::primary_btn("Register").on_press(Message::RegisterClient),
+        ]
+        .spacing(8),
+    );
+
+    let mut list = column![].spacing(6);
+    if clients_snapshot.is_empty() {
+        list = list.push(theme::body("No clients yet"));
+    } else {
+        for c in clients_snapshot {
+            let id = c.client_id;
+            let en = c.enabled;
+            let name = c.name.clone();
+            let path = c.root_path.clone();
+            let inner = column![
+                text(name).size(14),
+                theme::meta(format!("id {}", c.client_id)),
+                theme::meta(path),
+                theme::meta(if c.enabled { "enabled" } else { "disabled" }),
+                row![
+                    theme::ghost_btn(if en { "Disable" } else { "Enable" })
+                        .on_press(Message::ClientToggle(id, !en)),
+                    theme::danger_btn("Remove").on_press(Message::ClientRemove(id)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(4);
+            list = list.push(theme::nested_card(inner));
         }
     }
+
+    col = col
+        .push(scrollable(list).height(iced::Length::Fixed(280.0)))
+        .push(theme::secondary_btn("Close").on_press(Message::CloseClients));
+
+    Some(dialog_frame("Broker clients", col))
+}
+
+fn dialog_frame<'a>(
+    title: &'a str,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    use iced::widget::{container, stack};
+    let card = container(
+        column![text(title).size(16), body.into(),]
+            .spacing(12)
+            .padding(4),
+    )
+    .padding(20)
+    .width(iced::Length::Fixed(560.0))
+    .style(|_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(theme::SURFACE_RAISED)),
+        border: iced::Border {
+            color: theme::BORDER,
+            width: 1.5,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    });
+
+    stack![
+        container(Space::new())
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(
+                    0.0, 0.0, 0.0, 0.55,
+                ))),
+                ..Default::default()
+            }),
+        container(card)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .center_x(iced::Length::Fill)
+            .center_y(iced::Length::Fill),
+    ]
+    .into()
 }

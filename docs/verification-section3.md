@@ -28,4 +28,4 @@ Environment: Apple Silicon macOS, user `zestzero` (owner GUI smoke by explicit c
 ## Notes
 
 - Original plan prefers a disposable owner account. This run used the real owner profile **only** after user chose `allow_owner_gui`. No unlock/mutation was performed.
-- Single-instance behavior was wrong before this session (second process opened a Fatal window). Now fail-fast before `eframe`.
+- Single-instance behavior fails fast before the iced window is created.

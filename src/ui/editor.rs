@@ -1,287 +1,196 @@
 //! Item create/edit form.
 
-use eframe::egui::{self, TextEdit, Ui};
-use uuid::Uuid;
+use iced::widget::{column, row, scrollable, text, Space};
+use iced::{Element, Length};
 
-use crate::model::{
-    ensure_custom_field, remove_custom_field, Category, FieldKind, SecretString,
-};
-use crate::session::{take_paste_text, Clocks};
+use crate::model::{Category, FieldKind};
 use crate::theme;
 
-use super::widgets::{password_edit, secret_mask};
-use super::GriphookApp;
+use super::app::App;
+use super::message::Message;
+use super::widgets::{
+    field_input, field_input_remount, input_remount_id, multiline_input, plain_input, secret_mask,
+};
 
-impl GriphookApp {
-    pub(crate) fn ui_editor(&mut self, ui: &mut Ui, clocks: Clocks) {
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
-        let heading = if draft.replace.is_some() {
-            "Edit item"
-        } else {
-            "New item"
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::title(heading));
-            theme::category_chip(ui, draft.item.category.label());
-        });
-        ui.add_space(12.0);
+pub fn view_editor<'a>(app: &'a App) -> Element<'a, Message> {
+    let Some(draft) = app.draft.as_ref() else {
+        return theme::body("No draft").into();
+    };
 
-        theme::field_block(ui, |ui| {
-            ui.label(theme::meta("Title"));
-            ui.add_space(4.0);
-            let _ = theme::text_field(ui, &mut draft.item.title, "Title");
-        });
+    let heading = if draft.replace.is_some() {
+        "Edit item"
+    } else {
+        "New item"
+    };
 
-        let revealing_field = self.session.as_ref().and_then(|s| {
-            s.reveal.as_ref().and_then(|r| {
-                if r.item_id == draft.item.id {
-                    Some(r.field_id)
-                } else {
-                    None
-                }
-            })
-        });
+    let revealing_field = app.session.as_ref().and_then(|s| {
+        s.reveal.as_ref().and_then(|r| {
+            if r.item_id == draft.item.id {
+                Some(r.field_id)
+            } else {
+                None
+            }
+        })
+    });
 
-        let mut start_edit: Option<Uuid> = None;
-        let mut stop_edit: Option<Uuid> = None;
-        let mut hide_reveal = false;
-        let mut reveal_field: Option<Uuid> = None;
-        let mut remove_field: Option<Uuid> = None;
-        let mut paste_target: Option<usize> = None;
+    let mut col = column![
+        row![
+            theme::title(heading),
+            theme::category_chip(draft.item.category.label()),
+        ]
+        .spacing(8),
+        theme::meta("Title"),
+        plain_input(&draft.item.title, "Title", Message::EditorTitle),
+    ]
+    .spacing(8);
 
-        egui::ScrollArea::vertical()
-            .id_salt("item_editor")
-            .auto_shrink([false, true])
-            .max_height((ui.available_height() - 80.0).max(120.0))
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
-                for (idx, field) in draft.item.fields.iter_mut().enumerate() {
-                    theme::field_block(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(&field.label)
-                                .size(12.0)
-                                .color(theme::INK_MUTED),
-                        );
-                        ui.add_space(4.0);
-                        let editing = draft.editing_secret.contains(&field.id);
-                        if field.kind.is_concealed() && !editing {
-                            let revealing = revealing_field == Some(field.id);
-                            if revealing {
-                                if field.kind.is_multiline() {
-                                    ui.add(
-                                        egui::Label::new(field.value.as_str())
-                                            .selectable(false)
-                                            .wrap(),
-                                    );
-                                } else {
-                                    ui.add(
-                                        egui::Label::new(field.value.as_str()).selectable(false),
-                                    );
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    if theme::ghost_button(ui, "Hide").clicked() {
-                                        hide_reveal = true;
-                                    }
-                                    if theme::ghost_button(ui, "Edit value").clicked() {
-                                        start_edit = Some(field.id);
-                                    }
-                                });
-                            } else {
-                                ui.label(secret_mask());
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    if theme::ghost_button(ui, "Reveal").clicked() {
-                                        reveal_field = Some(field.id);
-                                    }
-                                    if theme::ghost_button(ui, "Edit value").clicked() {
-                                        start_edit = Some(field.id);
-                                    }
-                                });
-                            }
-                        } else if field.kind.is_multiline() {
-                            let mut buf = field.value.as_str().to_string();
-                            let output = TextEdit::multiline(&mut buf)
-                                .desired_width(ui.available_width())
-                                .desired_rows(4)
-                                .id_source(format!("f_{}", field.id))
-                                .show(ui);
-                            let mut state = output.state;
-                            state.clear_undoer();
-                            state.store(ui.ctx(), output.response.id);
-                            field.value = SecretString::new(buf);
-                            ui.horizontal_wrapped(|ui| {
-                                if theme::ghost_button(ui, "Paste").clicked() {
-                                    paste_target = Some(idx);
-                                }
-                                if field.kind.is_concealed()
-                                    && theme::ghost_button(ui, "Done editing").clicked()
-                                {
-                                    stop_edit = Some(field.id);
-                                }
-                            });
-                        } else if field.kind.is_concealed() {
-                            let mut buf = field.value.as_str().to_string();
-                            password_edit(ui, format!("f_{}", field.id), &mut buf);
-                            field.value = SecretString::new(buf);
-                            ui.horizontal_wrapped(|ui| {
-                                if theme::ghost_button(ui, "Paste").clicked() {
-                                    paste_target = Some(idx);
-                                }
-                                if theme::ghost_button(ui, "Done editing").clicked() {
-                                    stop_edit = Some(field.id);
-                                }
-                            });
-                        } else {
-                            let mut buf = field.value.as_str().to_string();
-                            let output = TextEdit::singleline(&mut buf)
-                                .desired_width(ui.available_width())
-                                .margin(egui::Margin::symmetric(10, 8))
-                                .id_source(format!("f_{}", field.id))
-                                .show(ui);
-                            let mut state = output.state;
-                            state.clear_undoer();
-                            state.store(ui.ctx(), output.response.id);
-                            field.value = SecretString::new(buf);
-                            if theme::ghost_button(ui, "Paste").clicked() {
-                                paste_target = Some(idx);
-                            }
-                        }
-                        let preset_len = match draft.item.category {
-                            Category::Login => 3,
-                            Category::ApiCredential | Category::SshKey => 2,
-                            Category::SecureNote => 1,
-                        };
-                        if idx >= preset_len && theme::ghost_button(ui, "Remove field").clicked() {
-                            remove_field = Some(field.id);
-                        }
-                    });
-                }
-            });
+    let remount_epoch = app.input_epoch;
+    for (idx, field) in draft.item.fields.iter().enumerate() {
+        col = col.push(view_field(
+            draft,
+            idx,
+            field,
+            revealing_field,
+            remount_epoch,
+        ));
+    }
 
-        if let Some(id) = start_edit {
-            if let Some(d) = self.draft.as_mut() {
-                d.editing_secret.push(id);
-            }
-            if let Some(s) = self.session.as_mut() {
-                s.clear_reveal();
-            }
-        }
-        if let Some(id) = stop_edit {
-            if let Some(d) = self.draft.as_mut() {
-                d.editing_secret.retain(|x| *x != id);
-            }
-        }
-        if hide_reveal {
-            if let Some(s) = self.session.as_mut() {
-                s.clear_reveal();
-            }
-        }
-        if let Some(fid) = reveal_field {
-            if let Some(d) = &self.draft {
-                if let Some(s) = self.session.as_mut() {
-                    s.start_reveal(d.item.id, fid, clocks);
-                }
-            }
-        }
-        if let Some(fid) = remove_field {
-            if let Some(d) = self.draft.as_mut() {
-                let _ = remove_custom_field(&mut d.item, fid);
-            }
-        }
-        if let Some(idx) = paste_target {
-            match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-                Ok(text) => {
-                    if let Some(d) = self.draft.as_mut() {
-                        let kind = d.item.fields[idx].kind;
-                        match take_paste_text(text, kind) {
-                            Ok(z) => {
-                                d.item.fields[idx].value =
-                                    SecretString::new(z.as_str().to_string());
-                                self.error = None;
-                            }
-                            Err(_) => {
-                                self.error = Some("Clipboard content could not be used".into());
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    self.error = Some("Clipboard content could not be used".into());
-                }
-            }
-        }
-
-        if let Some(draft) = self.draft.as_mut() {
-            ui.add_space(8.0);
-            // Full-width label + wrapped kind/Add so controls never clip on the right.
-            ui.set_max_width(ui.available_width());
-            ui.add(
-                TextEdit::singleline(&mut draft.new_custom_label)
-                    .hint_text("Custom field")
-                    .desired_width(ui.available_width())
-                    .margin(egui::Margin::symmetric(10, 8)),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("custom_kind")
-                    .width(132.0)
-                    .selected_text(match draft.new_custom_kind {
+    let kind = draft.new_custom_kind;
+    col = col
+        .push(Space::new().height(Length::Fixed(8.0)))
+        .push(theme::meta("Custom field"))
+        .push(plain_input(
+            &draft.new_custom_label,
+            "Custom field",
+            Message::EditorCustomLabel,
+        ))
+        .push(
+            row![
+                theme::ghost_btn("text").on_press(Message::EditorCustomKind(FieldKind::Text)),
+                theme::ghost_btn("concealed")
+                    .on_press(Message::EditorCustomKind(FieldKind::Concealed)),
+                theme::ghost_btn("multiline")
+                    .on_press(Message::EditorCustomKind(FieldKind::MultilineConcealed)),
+                theme::meta(format!(
+                    "kind: {}",
+                    match kind {
                         FieldKind::Text => "text",
                         FieldKind::Concealed => "concealed",
                         FieldKind::MultilineConcealed => "multiline",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut draft.new_custom_kind, FieldKind::Text, "text");
-                        ui.selectable_value(
-                            &mut draft.new_custom_kind,
-                            FieldKind::Concealed,
-                            "concealed",
-                        );
-                        ui.selectable_value(
-                            &mut draft.new_custom_kind,
-                            FieldKind::MultilineConcealed,
-                            "multiline",
-                        );
-                    });
-                if theme::ghost_button(ui, "Add field").clicked() {
-                    let label = draft.new_custom_label.clone();
-                    let kind = draft.new_custom_kind;
-                    if let Err(e) = ensure_custom_field(&mut draft.item, &label, kind) {
-                        self.error = Some(e.to_string());
-                    } else {
-                        draft.new_custom_label.clear();
                     }
-                }
-            });
-        }
+                )),
+                theme::ghost_btn("Add field").on_press(Message::EditorAddCustomField),
+            ]
+            .spacing(8),
+        )
+        .push(
+            row![
+                theme::primary_btn("Save").on_press(Message::EditorSave),
+                theme::ghost_btn("Cancel").on_press(Message::EditorCancel),
+            ]
+            .spacing(10),
+        );
 
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Save").clicked() {
-                if let Some(d) = self.draft.take() {
-                    if let Some(session) = self.session.as_mut() {
-                        match session.save_item(d.vault_id, d.item.clone(), d.replace) {
-                            Ok(()) => {
-                                session.selected_item = Some(d.item.id);
-                                self.error = None;
-                                self.broker_refresh_profile();
-                            }
-                            Err(e) => {
-                                self.error = Some(Self::map_err(e));
-                                self.draft = Some(d);
-                            }
-                        }
-                    }
-                }
-            }
-            if theme::ghost_button(ui, "Cancel").clicked() {
-                self.draft = None;
-                if let Some(s) = self.session.as_mut() {
-                    s.clear_reveal();
-                }
-            }
-        });
+    scrollable(col.spacing(10)).into()
+}
+
+fn view_field<'a>(
+    draft: &'a super::app::ItemDraft,
+    idx: usize,
+    field: &'a crate::model::Field,
+    revealing_field: Option<uuid::Uuid>,
+    remount_epoch: u64,
+) -> Element<'a, Message> {
+    let editing = draft.editing_secret.contains(&field.id);
+    let preset_len = match draft.item.category {
+        Category::Login => 3,
+        Category::ApiCredential | Category::SshKey => 2,
+        Category::SecureNote => 1,
+    };
+
+    let mut block = column![theme::meta(&field.label)].spacing(4);
+
+    if field.kind.is_concealed() && !editing {
+        let revealing = revealing_field == Some(field.id);
+        if revealing {
+            block = block
+                .push(text(field.value.as_str()).size(15))
+                .push(row![
+                    theme::ghost_btn("Hide").on_press(Message::HideReveal),
+                    theme::ghost_btn("Edit value")
+                        .on_press(Message::EditorStartSecretEdit(field.id)),
+                ]);
+        } else {
+            block = block
+                .push(secret_mask())
+                .push(row![
+                    theme::ghost_btn("Reveal").on_press(Message::RevealField(field.id)),
+                    theme::ghost_btn("Edit value")
+                        .on_press(Message::EditorStartSecretEdit(field.id)),
+                ]);
+        }
+    } else if field.kind.is_multiline() {
+        let remount = input_remount_id("editor-multiline", remount_epoch.saturating_add(idx as u64));
+        if field.kind.is_concealed() {
+            // iced has no multiline secure widget; mask single-line editor for concealed notes.
+            block = block.push(field_input_remount(
+                field.value.as_str(),
+                "Value",
+                true,
+                remount,
+                move |v| Message::EditorField { idx, value: v },
+            ));
+        } else {
+            block = block.push(multiline_input(
+                field.value.as_str(),
+                "Value",
+                move |v| Message::EditorField { idx, value: v },
+            ));
+        }
+        let mut actions = row![
+            theme::ghost_btn("Paste").on_press(Message::EditorPasteField(idx)),
+        ]
+        .spacing(8);
+        if field.kind.is_concealed() {
+            actions = actions.push(
+                theme::ghost_btn("Done editing")
+                    .on_press(Message::EditorStopSecretEdit(field.id)),
+            );
+        }
+        block = block.push(actions);
+    } else if field.kind.is_concealed() {
+        let val = field.value.as_str();
+        let remount = input_remount_id("editor-secret", remount_epoch.saturating_add(idx as u64));
+        block = block
+            .push(field_input_remount(
+                val,
+                "Value",
+                true,
+                remount,
+                move |v| Message::EditorSecretField { idx, value: v },
+            ))
+            .push(row![
+                theme::ghost_btn("Paste").on_press(Message::EditorPasteField(idx)),
+                theme::ghost_btn("Done editing")
+                    .on_press(Message::EditorStopSecretEdit(field.id)),
+            ]);
+    } else {
+        let val = field.value.as_str();
+        block = block
+            .push(field_input(
+                val,
+                "Value",
+                false,
+                move |v| Message::EditorField { idx, value: v },
+            ))
+            .push(theme::ghost_btn("Paste").on_press(Message::EditorPasteField(idx)));
     }
+
+    if idx >= preset_len {
+        block = block.push(
+            theme::ghost_btn("Remove field").on_press(Message::EditorRemoveField(field.id)),
+        );
+    }
+
+    theme::nested_card(block).into()
 }

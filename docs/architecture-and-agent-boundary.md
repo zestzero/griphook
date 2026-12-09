@@ -5,21 +5,26 @@ How Griphook keeps credentials away from AI agents, and how a **permissioned loc
 **v1 storage** remains sealed and human-unlocked. **Broker direction (approved):** see [broker-design.md](broker-design.md) — refs + registered clients + UI approval (TTL/scope) + Griphook-owned runner. Until broker phases ship, the binary may still be GUI-only; this doc states the target boundary.
 
 ## System shape (target)
-│  │ eframe UI   │ ←────────────────→ │ session (in RAM)    │ │
-│  │ human only  │                    │ key + Profile JSON  │ │
-│  └─────────────┘                    └──────────┬──────────┘ │
-│                                                │ seal/open  │
-│                                     ┌──────────▼──────────┐ │
-│                                     │ store (~/.griphook) │ │
-│                                     │ profile.ghv + lock  │ │
-│                                     └─────────────────────┘ │
-└─────────────────────────────────────────────────────────────┘
 
-Untrusted agent (other UID / VM / remote):
-  • cannot open owner UI session
-  • cannot read ~/.griphook (0700 / 0600, no ACL grants)
-  • never receives passphrase, key, or plaintext items
+```mermaid
+flowchart TB
+  subgraph owner["Owner machine (trusted UID)"]
+    UI["iced UI<br/>human only"]
+    SES["session (in RAM)<br/>key + Profile JSON"]
+    STORE["store (~/.griphook)<br/>profile.ghv + lock"]
+    UI <--> SES
+    SES -->|"seal/open"| STORE
+  end
+
+  subgraph agent["Untrusted agent (other UID / VM / remote)"]
+    A1["cannot open owner UI session"]
+    A2["cannot read ~/.griphook (0700 / 0600)"]
+    A3["never receives passphrase, key, or plaintext"]
+  end
+
+  agent -.->|"no access"| owner
 ```
+
 
 | Layer | Module | Job |
 |-------|--------|-----|
@@ -110,21 +115,21 @@ Split three roles:
 | **Policy / broker** | New local component (not the LLM) | Yes, briefly, in a sealed worker |
 | **Agent / model** | LLM + tools | **No** — only opaque handles, statuses, or approved side effects |
 
-```text
-  Owner unlocks Griphook (or a dedicated broker unlock)
-           │
-           ▼
-  ┌────────────────────┐     grant (item id, op, TTL, dest)
-  │ Broker / vault     │ ◄── owner approval UI or prior policy
-  │ worker (local)     │
-  └─────────┬──────────┘
-            │ performs side effect only
-            ▼
-   HTTPS to allowlisted host  |  sign SSH challenge  |  fill OS API
-            │
-            ▼
-  Agent receives: "ok" / "denied" / response metadata — not the secret
+```mermaid
+sequenceDiagram
+  actor Owner
+  participant Broker as Broker / vault worker (local)
+  participant Dest as Allowlisted side effect
+  participant Agent as Agent / model
+
+  Owner->>Broker: unlock (or dedicated broker unlock)
+  Owner->>Broker: grant (item id, op, TTL, dest)
+  Agent->>Broker: request use (handle / op only)
+  Broker->>Dest: HTTPS / SSH sign / OS API<br/>(secret stays in worker)
+  Dest-->>Broker: result
+  Broker-->>Agent: ok / denied / metadata — not the secret
 ```
+
 
 Concrete patterns (any future Griphook-related design should pick from these, not invent “send ciphertext to the LLM”):
 

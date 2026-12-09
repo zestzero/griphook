@@ -1,6 +1,6 @@
 # Griphook design system
 
-Simpler human-only vault UI on **`eframe` / `egui`**. Stack and security rules follow the approved vault plan. Visual language: **dark shell + lime accent**, **three-column nav | list | detail**.
+Simpler human-only vault UI on **iced 0.14**. Stack and security rules follow the approved vault plan. Visual language: **dark shell + lime accent**, **three-column nav | list | detail**.
 
 ## Goals
 
@@ -101,7 +101,7 @@ Simpler human-only vault UI on **`eframe` / `egui`**. Stack and security rules f
 - **Scope note:** full platform screen-reader (AccessKit) bridge remains off in v1 per the sealed-vault plan (no a11y tree export of secret widgets). Visual WCAG applies to the human GUI chrome; enabling AccessKit needs an explicit security review.
 
 ## Typography
-| Role | Size (egui) | Weight | Color |
+| Role | Size (points) | Weight | Color |
 |------|-------------|--------|-------|
 | App title | 16–18 | strong | `ink` |
 | Item title | 18–20 | strong | `ink` |
@@ -152,6 +152,6 @@ Slim top strip + nav | list | detail. Change passphrase is a focused panel or mo
 | Date | Decision |
 |------|----------|
 | 2026-03 | Drop fitness dashboard chrome (neon page, metric chips, icon-only rail). |
-| 2026-03 | Nav = vault tabs + master–detail; tone = dark + lime; egui restructure only. |
+| 2026-12 | Replace eframe/egui with pinned iced 0.14; keep domain framework-independent. |
 | 2026-03 | Auto-update / web UI: document only; no network in app. |
 | 2026-12 | Layout refresh: three-column shell (vaults + categories nav \| list \| detail); keep lime + Griphook wordmark; no copy-out / aging banner from mock. |
