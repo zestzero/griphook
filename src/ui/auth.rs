@@ -1,125 +1,128 @@
-//! Setup, unlock, change-passphrase screens.
+//! Setup, unlock, change-passphrase views.
 
-use eframe::egui::{self, Ui};
+use iced::widget::{column, row, Column, Space};
+use iced::{Element, Length};
 
 use crate::theme;
 
-use super::widgets::{password_edit, zeroize_string};
-use super::{GriphookApp, Screen};
+use super::app::App;
+use super::message::Message;
+use super::widgets::{plain_input, secure_input};
 
-impl GriphookApp {
-    pub(crate) fn ui_setup(&mut self, ui: &mut Ui) {
-        theme::auth_shell(ui, |ui| {
-            ui.label(theme::title("Create profile"));
-            ui.add_space(6.0);
-            ui.label(theme::meta(
-                "Encrypted credentials for this macOS account only. Run untrusted AI agents under a separate standard user (or VM). App lock does not protect a same-user agent.",
-            ));
-            ui.add_space(10.0);
-            ui.label(theme::body(
-                "Long random passphrase (15–1024 bytes). There is no recovery.",
-            ));
-            ui.add_space(12.0);
-            ui.label(theme::meta("Passphrase"));
-            password_edit(ui, "setup_pass", &mut self.setup_pass);
-            ui.add_space(8.0);
-            ui.label(theme::meta("Confirm"));
-            password_edit(ui, "setup_confirm", &mut self.setup_confirm);
-            if let Some(err) = &self.error {
-                ui.add_space(8.0);
-                ui.label(theme::error_text(err.clone()));
-            }
-            ui.add_space(14.0);
-            if theme::primary_button(ui, "Create profile").clicked() {
-                let pass = self.setup_pass.as_bytes().to_vec();
-                let conf = self.setup_confirm.as_bytes().to_vec();
-                if let Some(session) = &mut self.session {
-                    match session.create_profile(&pass, &conf) {
-                        Ok(()) => {
-                            zeroize_string(&mut self.setup_pass);
-                            zeroize_string(&mut self.setup_confirm);
-                            self.error = None;
-                            self.screen = Screen::Main;
-                            self.broker_on_unlock();
-                        }
-                        Err(e) => self.error = Some(Self::map_err(e)),
-                    }
-                }
-            }
-        });
+pub fn view_shell_loading<'a>() -> Element<'a, Message> {
+    auth_shell(column![
+        theme::title("Griphook"),
+        theme::meta("Starting…"),
+    ])
+}
+
+pub fn view_shell_fatal<'a>(msg: &str) -> Element<'a, Message> {
+    auth_shell(column![
+        theme::title("Griphook"),
+        theme::error_line(msg.to_string()),
+    ])
+}
+
+pub fn view_setup<'a>(app: &'a App) -> Element<'a, Message> {
+    let _epoch = app.input_epoch;
+    let mut col: Column<Message> = column![
+        theme::title("Create profile"),
+        theme::meta(
+            "Encrypted credentials for this macOS account only. Run untrusted AI agents under a separate standard user (or VM). App lock does not protect a same-user agent.",
+        ),
+        theme::body("Long random passphrase (15–1024 bytes). There is no recovery."),
+        theme::meta("Passphrase"),
+        secure_input(&app.setup_pass, "Passphrase", Message::SetupPass),
+        theme::meta("Confirm"),
+        secure_input(&app.setup_confirm, "Confirm", Message::SetupConfirm),
+        Space::new().height(Length::Fixed(8.0)),
+    ]
+    .spacing(8)
+    .max_width(440);
+
+    if let Some(err) = &app.error {
+        col = col.push(theme::error_line(err.clone()));
     }
 
-    pub(crate) fn ui_unlock(&mut self, ui: &mut Ui) {
-        let mut do_unlock = false;
-        theme::auth_shell(ui, |ui| {
-            ui.label(theme::title("Unlock"));
-            ui.add_space(6.0);
-            ui.label(theme::meta("Enter your profile passphrase."));
-            ui.add_space(12.0);
-            ui.label(theme::meta("Passphrase"));
-            password_edit(ui, "unlock_pass", &mut self.unlock_pass);
-            if let Some(err) = &self.error {
-                ui.add_space(8.0);
-                ui.label(theme::error_text(err.clone()));
-            }
-            ui.add_space(14.0);
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if theme::primary_button(ui, "Unlock").clicked() || enter {
-                do_unlock = true;
-            }
-        });
-        if do_unlock {
-            let pass = self.unlock_pass.as_bytes().to_vec();
-            if let Some(session) = &mut self.session {
-                match session.unlock(&pass) {
-                    Ok(()) => {
-                        zeroize_string(&mut self.unlock_pass);
-                        self.error = None;
-                        self.screen = Screen::Main;
-                        self.broker_on_unlock();
-                    }
-                    Err(e) => self.error = Some(Self::map_err(e)),
-                }
-            }
-        }
+    col = col.push(theme::primary_btn("Create profile").on_press(Message::CreateProfile));
+    auth_shell(col)
+}
+
+pub fn view_unlock<'a>(app: &'a App) -> Element<'a, Message> {
+    let _epoch = app.input_epoch;
+    let mut col: Column<Message> = column![
+        theme::title("Unlock"),
+        theme::meta("Enter your profile passphrase."),
+        theme::meta("Passphrase"),
+        secure_input(
+            &app.unlock_pass,
+            "Passphrase",
+            Message::UnlockPass,
+        ),
+        Space::new().height(Length::Fixed(8.0)),
+    ]
+    .spacing(8)
+    .max_width(440);
+
+    if let Some(err) = &app.error {
+        col = col.push(theme::error_line(err.clone()));
     }
 
-    pub(crate) fn ui_change_pass(&mut self, ui: &mut Ui) {
-        ui.label(theme::title("Change passphrase"));
-        ui.add_space(8.0);
-        ui.label(theme::meta("Current"));
-        password_edit(ui, "chg_cur", &mut self.change_cur);
-        ui.label(theme::meta("New"));
-        password_edit(ui, "chg_new", &mut self.change_new);
-        ui.label(theme::meta("Confirm"));
-        password_edit(ui, "chg_conf", &mut self.change_confirm);
-        if let Some(err) = &self.error {
-            ui.label(theme::error_text(err.clone()));
-        }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if theme::primary_button(ui, "Save and lock").clicked() {
-                let cur = self.change_cur.as_bytes().to_vec();
-                let newp = self.change_new.as_bytes().to_vec();
-                let conf = self.change_confirm.as_bytes().to_vec();
-                if let Some(session) = self.session.as_mut() {
-                    match session.change_passphrase(&cur, &newp, &conf) {
-                        Ok(()) => {
-                            self.clear_sensitive_inputs();
-                            self.change_pass_open = false;
-                            self.screen = Screen::Unlock;
-                            Self::clear_widget_memory(ui.ctx());
-                        }
-                        Err(e) => self.error = Some(Self::map_err(e)),
-                    }
-                }
-            }
-            if theme::ghost_button(ui, "Cancel").clicked() {
-                zeroize_string(&mut self.change_cur);
-                zeroize_string(&mut self.change_new);
-                zeroize_string(&mut self.change_confirm);
-                self.change_pass_open = false;
-            }
-        });
+    col = col.push(theme::primary_btn("Unlock").on_press(Message::Unlock));
+    auth_shell(col)
+}
+
+pub fn view_change_pass<'a>(app: &'a App) -> Element<'a, Message> {
+    let mut col = column![
+        theme::title("Change passphrase"),
+        theme::meta("Current"),
+        secure_input(&app.change_cur, "Current", Message::ChangeCur),
+        theme::meta("New"),
+        secure_input(&app.change_new, "New", Message::ChangeNew),
+        theme::meta("Confirm"),
+        secure_input(&app.change_confirm, "Confirm", Message::ChangeConf),
+    ]
+    .spacing(8)
+    .max_width(440);
+
+    if let Some(err) = &app.error {
+        col = col.push(theme::error_line(err.clone()));
     }
+
+    col = col.push(
+        row![
+            theme::primary_btn("Save and lock").on_press(Message::ChangePassSave),
+            theme::ghost_btn("Cancel").on_press(Message::ChangePassCancel),
+        ]
+        .spacing(10),
+    );
+
+    theme::surface_card(col).into()
+}
+
+fn auth_shell<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    use iced::widget::container;
+    container(
+        container(content)
+            .width(Length::Shrink)
+            .padding(20)
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(crate::theme::SURFACE)),
+                border: iced::Border {
+                    color: crate::theme::BORDER,
+                    width: 1.5,
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(|_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(crate::theme::PAGE)),
+        ..Default::default()
+    })
+    .into()
 }

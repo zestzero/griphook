@@ -1,400 +1,265 @@
-//! Unlocked main shell: top bar, nav, list, detail.
+//! Unlocked main shell.
 
-use eframe::egui::{self, Ui};
-use uuid::Uuid;
+use iced::widget::{column, container, row, scrollable, slider, space, text, Space};
+use iced::{Element, Length};
 
-use crate::model::{Category, FieldKind};
-use crate::session::{Clocks, Session};
+use crate::model::Category;
 use crate::theme;
 
-use super::{GriphookApp, ItemDraft, Screen};
+use super::app::App;
+use super::auth::view_change_pass;
+use super::editor::view_editor;
+use super::item_view::view_item;
+use super::message::Message;
+use super::widgets::plain_input;
 
-impl GriphookApp {
-    pub(crate) fn ui_main(&mut self, ui: &mut Ui, clocks: Clocks) {
-        if self.session.as_ref().is_none_or(|s| s.unlocked.is_none()) {
-            if self.session.is_some() {
-                self.screen = Screen::Unlock;
-            }
-            return;
-        }
-
-        if self.change_pass_open {
-            theme::page_frame().show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    theme::auth_card_frame().show(ui, |ui| {
-                        ui.set_width(420.0);
-                        self.ui_change_pass(ui);
-                    });
-                });
-            });
-            return;
-        }
-
-        let profile_vaults: Vec<(Uuid, String, usize)> = self
-            .session
-            .as_ref()
-            .and_then(|s| s.unlocked.as_ref())
-            .map(|u| {
-                u.profile
-                    .vaults
-                    .iter()
-                    .map(|v| (v.id, v.name.clone(), v.items.len()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let selected_vault = self.session.as_ref().and_then(|s| s.selected_vault);
-        let selected_category = self.session.as_ref().and_then(|s| s.selected_category);
-        let selected_item = self.session.as_ref().and_then(|s| s.selected_item);
-        let hits = self.session.as_ref().map(|s| s.search()).unwrap_or_default();
-        let status = self.session.as_ref().and_then(|s| s.status.clone());
-
-        enum Action {
-            SelectAllVaults,
-            SelectVault(Uuid),
-            SelectAllCategories,
-            SelectCategory(Category),
-            AddVault(String),
-            BeginRename(Uuid, String),
-            ConfirmDeleteVault(Uuid),
-            SetQuery(String),
-            NewItem,
-            SelectItem(Uuid),
-            Lock,
-            OpenChangePass,
-            ToggleAddVault,
-            OpenClients,
-        }
-        let mut actions = Vec::new();
-        let mut query = self
-            .session
-            .as_ref()
-            .map(|s| s.query.clone())
-            .unwrap_or_default();
-
-        theme::page_frame().show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.vertical(|ui| {
-                // —— Slim top strip: status + utilities ——
-                theme::top_bar_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(err) = &self.error {
-                            ui.label(theme::error_text(err.clone()));
-                        } else if let Some(status) = &status {
-                            ui.label(theme::warn_text(status.clone()));
-                        } else {
-                            ui.label(theme::meta("Local sealed vault"));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, "Lock").clicked() {
-                                actions.push(Action::Lock);
-                            }
-                            if theme::ghost_button(ui, "Clients").clicked() {
-                                actions.push(Action::OpenClients);
-                            }
-                            if theme::ghost_button(ui, "Passphrase").clicked() {
-                                actions.push(Action::OpenChangePass);
-                            }
-                        });
-                    });
-                });
-
-                ui.add_space(8.0);
-
-                // —— Three columns: nav | list | detail ——
-                ui.horizontal_top(|ui| {
-                    let total_w = ui.available_width();
-                    let nav_w = theme::NAV_WIDTH;
-                    let splitter_w = theme::SPLITTER_HIT;
-                    let min_list = 200.0;
-                    let min_detail = 360.0;
-                    let max_list =
-                        (total_w - nav_w - 8.0 - splitter_w - min_detail).max(min_list);
-                    self.list_split_width = self.list_split_width.clamp(min_list, max_list);
-                    let list_w = self.list_split_width;
-
-                    // Nav rail
-                    theme::nav_pane_frame().show(ui, |ui| {
-                        ui.set_width(nav_w);
-                        ui.set_max_width(nav_w);
-                        ui.set_min_height(ui.available_height());
-                        theme::column(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("Griphook")
-                                    .size(18.0)
-                                    .strong()
-                                    .color(theme::INK),
-                            );
-                            ui.add_space(12.0);
-                            ui.label(theme::meta("Vaults"));
-                            ui.add_space(4.0);
-                            if theme::nav_row(ui, "All vaults", selected_vault.is_none()).clicked()
-                            {
-                                actions.push(Action::SelectAllVaults);
-                            }
-                            for (id, name, count) in &profile_vaults {
-                                let label = format!("{name} ({count})");
-                                if theme::nav_row(ui, &label, selected_vault == Some(*id))
-                                    .clicked()
-                                {
-                                    actions.push(Action::SelectVault(*id));
-                                }
-                            }
-                            ui.add_space(6.0);
-                            if theme::ghost_button(ui, "+ Vault").clicked() {
-                                actions.push(Action::ToggleAddVault);
-                            }
-                            if self.show_add_vault {
-                                ui.add_space(4.0);
-                                let _ = theme::text_field(ui, &mut self.new_vault_name, "Vault name");
-                                ui.horizontal(|ui| {
-                                    if theme::primary_button(ui, "Add").clicked() {
-                                        actions.push(Action::AddVault(self.new_vault_name.clone()));
-                                    }
-                                    if theme::ghost_button(ui, "Cancel").clicked() {
-                                        actions.push(Action::ToggleAddVault);
-                                    }
-                                });
-                            }
-                            if let Some(vid) = selected_vault {
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    if theme::ghost_button(ui, "Rename").clicked() {
-                                        let name = profile_vaults
-                                            .iter()
-                                            .find(|(id, _, _)| *id == vid)
-                                            .map(|(_, n, _)| n.clone())
-                                            .unwrap_or_default();
-                                        actions.push(Action::BeginRename(vid, name));
-                                    }
-                                    if theme::ghost_button(ui, "Delete").clicked() {
-                                        actions.push(Action::ConfirmDeleteVault(vid));
-                                    }
-                                });
-                            }
-
-                            ui.add_space(16.0);
-                            ui.label(theme::meta("Categories"));
-                            ui.add_space(4.0);
-                            if theme::nav_row(ui, "All", selected_category.is_none()).clicked() {
-                                actions.push(Action::SelectAllCategories);
-                            }
-                            for c in Category::all() {
-                                if theme::nav_row(
-                                    ui,
-                                    c.label(),
-                                    selected_category == Some(c),
-                                )
-                                .clicked()
-                                {
-                                    actions.push(Action::SelectCategory(c));
-                                }
-                            }
-
-                            let btn_h = theme::CTRL_HEIGHT + 12.0;
-                            let spacer = (ui.available_height() - btn_h).max(12.0);
-                            ui.add_space(spacer);
-                            if theme::primary_button_wide(ui, "New item").clicked() {
-                                actions.push(Action::NewItem);
-                            }
-                        });
-                    });
-
-                    ui.add_space(8.0);
-
-                    // List pane
-                    theme::list_pane_frame().show(ui, |ui| {
-                        ui.set_width(list_w);
-                        ui.set_max_width(list_w);
-                        ui.set_min_height(ui.available_height());
-                        theme::column(ui, |ui| {
-                            if theme::text_field(ui, &mut query, "Search titles…").changed() {
-                                actions.push(Action::SetQuery(query.clone()));
-                            }
-                            ui.add_space(10.0);
-                            ui.label(theme::meta(format!("{} items", hits.len())));
-                            ui.add_space(6.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("item_list")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.set_max_width(ui.available_width());
-                                    if hits.is_empty() {
-                                        ui.label(theme::body("No items"));
-                                        ui.label(theme::meta(
-                                            "Create one from New item, or change vault/category.",
-                                        ));
-                                    } else {
-                                        for h in &hits {
-                                            let selected = selected_item == Some(h.item_id);
-                                            let subtitle = format!(
-                                                "{} · {} · {}",
-                                                h.category.label(),
-                                                h.vault_name,
-                                                h.short_id
-                                            );
-                                            if theme::list_row(ui, selected, &h.title, &subtitle)
-                                                .clicked()
-                                            {
-                                                actions.push(Action::SelectItem(h.item_id));
-                                            }
-                                            ui.add_space(4.0);
-                                        }
-                                    }
-                                });
-                        });
-                    });
-
-                    theme::v_splitter(ui, &mut self.list_split_width, min_list, max_list);
-
-                    let detail_w = (total_w
-                        - nav_w
-                        - 8.0
-                        - self.list_split_width
-                        - splitter_w)
-                        .max(min_detail);
-                    theme::detail_pane_frame().show(ui, |ui| {
-                        ui.set_width(detail_w);
-                        ui.set_max_width(detail_w);
-                        ui.set_min_height(ui.available_height());
-                        theme::column(ui, |ui| {
-                            if self.draft.is_some() {
-                                self.ui_editor(ui, clocks);
-                            } else if let Some(item_id) =
-                                self.session.as_ref().and_then(|s| s.selected_item)
-                            {
-                                self.ui_item_view(ui, item_id, clocks);
-                            } else {
-                                ui.add_space(24.0);
-                                ui.label(theme::section("Select an item"));
-                                ui.label(theme::meta(
-                                    "Choose a row in the list. Secrets stay masked until Reveal.",
-                                ));
-                            }
-                        });
-                    });
-                });
-            });
-        });
-
-        for action in actions {
-            match action {
-                Action::SelectAllVaults => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.selected_vault = None;
-                        s.clear_reveal();
-                    }
-                }
-                Action::SelectVault(id) => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.selected_vault = Some(id);
-                        s.clear_reveal();
-                    }
-                }
-                Action::SelectAllCategories => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.selected_category = None;
-                        s.clear_reveal();
-                    }
-                }
-                Action::SelectCategory(cat) => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.selected_category = Some(cat);
-                        s.clear_reveal();
-                    }
-                }
-                Action::AddVault(name) => {
-                    if let Some(s) = self.session.as_mut() {
-                        match s.add_vault(&name) {
-                            Ok(()) => {
-                                self.new_vault_name.clear();
-                                self.show_add_vault = false;
-                                self.error = None;
-                            }
-                            Err(e) => self.error = Some(Self::map_err(e)),
-                        }
-                    }
-                }
-                Action::BeginRename(vid, name) => {
-                    self.rename_vault_id = Some(vid);
-                    self.rename_vault_name = name;
-                }
-                Action::ConfirmDeleteVault(vid) => {
-                    self.confirm_delete_vault = Some(vid);
-                }
-                Action::SetQuery(q) => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.query = q;
-                    }
-                }
-                Action::NewItem => {
-                    let category = selected_category.unwrap_or(Category::Login);
-                    let vault_id = match selected_vault {
-                        Some(v) => Some(v),
-                        None if profile_vaults.len() == 1 => Some(profile_vaults[0].0),
-                        None => {
-                            self.error =
-                                Some("Select a vault before creating an item".into());
-                            None
-                        }
-                    };
-                    if let Some(vault_id) = vault_id {
-                        match Session::new_item_template(category, "Untitled") {
-                            Ok(item) => {
-                                self.draft = Some(ItemDraft {
-                                    vault_id,
-                                    replace: None,
-                                    item,
-                                    editing_secret: Vec::new(),
-                                    new_custom_label: String::new(),
-                                    new_custom_kind: FieldKind::Text,
-                                });
-                                if let Some(s) = self.session.as_mut() {
-                                    s.clear_reveal();
-                                }
-                                self.error = None;
-                            }
-                            Err(e) => self.error = Some(Self::map_err(e)),
-                        }
-                    }
-                }
-                Action::SelectItem(id) => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.selected_item = Some(id);
-                        s.clear_reveal();
-                    }
-                    self.draft = None;
-                }
-                Action::Lock => {
-                    if let Some(session) = self.session.as_mut() {
-                        session.lock();
-                    }
-                    self.clear_sensitive_inputs();
-                    Self::clear_widget_memory(ui.ctx());
-                    self.screen = Screen::Unlock;
-                    return;
-                }
-                Action::OpenChangePass => {
-                    self.change_pass_open = true;
-                }
-                Action::ToggleAddVault => {
-                    self.show_add_vault = !self.show_add_vault;
-                    if !self.show_add_vault {
-                        self.new_vault_name.clear();
-                    }
-                }
-                Action::OpenClients => {
-                    self.show_clients = true;
-                    self.clients_error = None;
-                }
-            }
-        }
-
-        if self.show_clients {
-            self.ui_clients(ui);
-        }
-        self.ui_approvals(ui);
-        self.ui_dialogs(ui);
+pub fn view_main<'a>(app: &'a App) -> Element<'a, Message> {
+    if app.session.as_ref().is_none_or(|s| s.unlocked.is_none()) {
+        return column![theme::body("Locked")].into();
     }
+
+    if app.change_pass_open {
+        return theme::page_container(view_change_pass(app));
+    }
+
+    let status = app
+        .session
+        .as_ref()
+        .and_then(|s| s.status.clone());
+    let error = app.error.clone();
+
+    let top = row![
+        if let Some(err) = &error {
+            theme::error_line(err.clone())
+        } else if let Some(st) = &status {
+            theme::warn_line(st.clone())
+        } else {
+            theme::meta("Local sealed vault")
+        },
+        space::horizontal(),
+        theme::ghost_btn("Passphrase").on_press(Message::OpenChangePass),
+        theme::ghost_btn("Clients").on_press(Message::OpenClients),
+        theme::secondary_btn("Lock").on_press(Message::Lock),
+    ]
+    .spacing(10)
+    .align_y(iced::Alignment::Center);
+
+    let body = row![
+        view_nav(app),
+        Space::new().width(Length::Fixed(8.0)),
+        view_list(app),
+        Space::new().width(Length::Fixed(8.0)),
+        view_detail(app),
+    ]
+    .spacing(0)
+    .height(Length::Fill);
+
+    theme::page_container(column![top, Space::new().height(Length::Fixed(8.0)), body].spacing(4))
+}
+
+fn view_nav<'a>(app: &'a App) -> Element<'a, Message> {
+    let profile_vaults: Vec<_> = app
+        .session
+        .as_ref()
+        .and_then(|s| s.unlocked.as_ref())
+        .map(|u| {
+            u.profile
+                .vaults
+                .iter()
+                .map(|v| (v.id, v.name.clone(), v.items.len()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let selected_vault = app.session.as_ref().and_then(|s| s.selected_vault);
+    let selected_category = app.session.as_ref().and_then(|s| s.selected_category);
+
+    let mut vaults_col = column![
+        text("Griphook").size(18),
+        Space::new().height(Length::Fixed(8.0)),
+        theme::meta("Vaults"),
+    ]
+    .spacing(4);
+
+    vaults_col = vaults_col.push(
+        theme::nav_btn("All vaults", selected_vault.is_none()).on_press(Message::SelectAllVaults),
+    );
+    for (id, name, count) in &profile_vaults {
+        let label = format!("{name} ({count})");
+        let sel = selected_vault == Some(*id);
+        vaults_col = vaults_col
+            .push(theme::nav_btn(&label, sel).on_press(Message::SelectVault(*id)));
+    }
+    vaults_col = vaults_col.push(
+        theme::ghost_btn("+ Vault").on_press(Message::ToggleAddVault),
+    );
+
+    if app.show_add_vault {
+        vaults_col = vaults_col
+            .push(plain_input(
+                &app.new_vault_name,
+                "Vault name",
+                Message::NewVaultName,
+            ))
+            .push(
+                row![
+                    theme::primary_btn("Add").on_press(Message::AddVault),
+                    theme::ghost_btn("Cancel").on_press(Message::ToggleAddVault),
+                ]
+                .spacing(8),
+            );
+    }
+
+    if let Some(vid) = selected_vault {
+        let rename_name = profile_vaults
+            .iter()
+            .find(|(id, _, _)| *id == vid)
+            .map(|(_, n, _)| n.as_str())
+            .unwrap_or("");
+        vaults_col = vaults_col.push(
+            row![
+                theme::ghost_btn("Rename").on_press(Message::BeginRenameVault(vid)),
+                theme::ghost_btn("Delete").on_press(Message::ConfirmDeleteVault(vid)),
+            ]
+            .spacing(8),
+        );
+        let _ = rename_name;
+    }
+
+    vaults_col = vaults_col
+        .push(Space::new().height(Length::Fixed(16.0)))
+        .push(theme::meta("Categories"));
+
+    vaults_col = vaults_col.push(
+        theme::nav_btn("All", selected_category.is_none()).on_press(Message::SelectAllCategories),
+    );
+    for c in Category::all() {
+        let sel = selected_category == Some(c);
+        vaults_col =
+            vaults_col.push(theme::nav_btn(c.label(), sel).on_press(Message::SelectCategory(c)));
+    }
+
+    vaults_col = vaults_col
+        .push(space::vertical())
+        .push(
+            theme::primary_btn_wide("New item")
+                .on_press(Message::NewItem)
+                .width(Length::Fill),
+        );
+
+    theme::nav_pane(scrollable(vaults_col.spacing(4).width(Length::Fill)))
+}
+
+fn view_list<'a>(app: &'a App) -> Element<'a, Message> {
+    let hits = app
+        .session
+        .as_ref()
+        .map(|s| s.search())
+        .unwrap_or_default();
+    let selected_item = app.session.as_ref().and_then(|s| s.selected_item);
+    let query = app
+        .session
+        .as_ref()
+        .map(|s| s.query.as_str())
+        .unwrap_or("");
+
+    let mut list_col = column![
+        plain_input(query, "Search titles…", Message::QueryChanged),
+        theme::meta(format!("{} items", hits.len())),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    if hits.is_empty() {
+        list_col = list_col
+            .push(theme::body("No items"))
+            .push(theme::meta(
+                "Create one from New item, or change vault/category.",
+            ));
+    } else {
+        for h in hits {
+            let selected = selected_item == Some(h.item_id);
+            let subtitle = format!(
+                "{} · {} · {}",
+                h.category.label(),
+                h.vault_name,
+                h.short_id
+            );
+            let title = h.title.clone();
+            let row_content = column![
+                text(title).size(14),
+                theme::meta(subtitle),
+            ]
+            .spacing(2);
+            let card = container(row_content)
+                .padding(10)
+                .width(Length::Fill)
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(if selected {
+                        theme::ACCENT
+                    } else {
+                        iced::Color::TRANSPARENT
+                    })),
+                    border: iced::Border {
+                        color: if selected {
+                            theme::ACCENT_DEEP
+                        } else {
+                            theme::BORDER
+                        },
+                        width: if selected { 1.5 } else { 1.0 },
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                });
+            list_col = list_col.push(
+                iced::widget::button(card)
+                    .width(Length::Fill)
+                    .padding(0)
+                    .style(|_, _| iced::widget::button::Style {
+                        background: None,
+                        border: iced::Border::default(),
+                        ..Default::default()
+                    })
+                    .on_press(Message::SelectItem(h.item_id)),
+            );
+        }
+    }
+
+    let split_slider = slider(
+        200.0..=500.0,
+        app.list_split_width,
+        Message::ListSplitChanged,
+    )
+    .width(Length::Fill);
+
+    container(
+        column![
+            scrollable(list_col).height(Length::Fill),
+            split_slider,
+            theme::meta("List width"),
+        ]
+        .spacing(6)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(app.list_split_width))
+    .height(Length::Fill)
+    .into()
+}
+
+fn view_detail<'a>(app: &'a App) -> Element<'a, Message> {
+    let content: Element<'a, Message> = if app.draft.is_some() {
+        view_editor(app)
+    } else if let Some(item_id) = app.session.as_ref().and_then(|s| s.selected_item) {
+        view_item(app, item_id)
+    } else {
+        column![
+            Space::new().height(Length::Fixed(24.0)),
+            theme::section("Select an item"),
+            theme::meta("Choose a row in the list. Secrets stay masked until Reveal."),
+        ]
+        .spacing(8)
+        .into()
+    };
+
+    theme::detail_pane(scrollable(content))
 }

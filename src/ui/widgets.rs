@@ -1,41 +1,60 @@
-//! Small shared UI helpers (no secrets out).
+//! Shared iced widgets (no secrets out).
 
-use eframe::egui::{self, TextEdit, Ui};
+use iced::widget::{text, text_input};
+use iced::{Element, Length};
 
 use crate::theme;
 
-pub(super) fn password_edit(ui: &mut Ui, id: impl std::fmt::Debug + std::hash::Hash, value: &mut String) {
-    theme::with_field_width(ui, |ui| {
-        let w = ui.available_width();
-        let output = TextEdit::singleline(value)
-            .password(true)
-            .desired_width(w)
-            .clip_text(true)
-            .margin(egui::Margin::symmetric(10, 8))
-            .id_source(id)
-            .show(ui);
-        let mut state = output.state;
-        state.clear_undoer();
-        state.store(ui.ctx(), output.response.id);
-    });
-}
-
-
-
-
-pub(super) fn secret_mask() -> egui::RichText {
-    egui::RichText::new("••••••••").color(theme::INK_MUTED)
-}
-
-pub(super) fn zeroize_string(s: &mut String) {
+pub fn zeroize_string(s: &mut String) {
     use zeroize::Zeroize;
     s.zeroize();
 }
 
-/// Clipboard write for non-secret strings only (field refs, not values).
-pub(super) fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+pub fn secret_mask<'a, Message: Clone + 'a>() -> Element<'a, Message> {
+    text("••••••••").color(theme::INK_MUTED).into()
+}
+
+pub fn copy_text_to_clipboard(text_value: &str) -> Result<(), String> {
     let mut cb = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable".to_string())?;
-    cb.set_text(text.to_string())
+    cb.set_text(text_value.to_string())
         .map_err(|_| "Could not write clipboard".to_string())?;
     Ok(())
+}
+
+pub fn plain_input<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_change)
+        .padding(8)
+        .width(Length::FillPortion(8))
+        .into()
+}
+
+pub fn secure_input<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_change)
+        .secure(true)
+        .padding(8)
+        .width(Length::FillPortion(8))
+        .into()
+}
+
+pub fn field_input<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    secret: bool,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    if secret {
+        secure_input(value, placeholder, on_change)
+    } else {
+        plain_input(value, placeholder, on_change)
+    }
 }
