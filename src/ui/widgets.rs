@@ -1,6 +1,6 @@
 //! Shared iced widgets (no secrets out).
 
-use iced::widget::{row, text, text_input, Space};
+use iced::widget::{row, text, text_input, Id, Space};
 use iced::{Element, Length};
 
 use crate::theme;
@@ -40,6 +40,10 @@ pub fn copy_text_to_clipboard(text_value: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn input_remount_id(name: &'static str, epoch: u64) -> Id {
+    Id::from(format!("{name}:{epoch}"))
+}
+
 pub fn plain_input<'a, Message: Clone + 'a>(
     value: &'a str,
     placeholder: &'a str,
@@ -52,16 +56,32 @@ pub fn plain_input<'a, Message: Clone + 'a>(
     )
 }
 
+pub fn plain_input_remount<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    id: Id,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    field_row(
+        text_input(placeholder, value)
+            .on_input(on_change)
+            .padding(8)
+            .id(id),
+    )
+}
+
 pub fn secure_input<'a, Message: Clone + 'a>(
     value: &'a str,
     placeholder: &'a str,
+    remount_id: Id,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
     field_row(
         text_input(placeholder, value)
             .on_input(on_change)
             .secure(true)
-            .padding(8),
+            .padding(8)
+            .id(remount_id),
     )
 }
 
@@ -80,8 +100,27 @@ pub fn field_input<'a, Message: Clone + 'a>(
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
     if secret {
-        secure_input(value, placeholder, on_change)
+        field_row(
+            text_input(placeholder, value)
+                .on_input(on_change)
+                .secure(true)
+                .padding(8),
+        )
     } else {
         plain_input(value, placeholder, on_change)
+    }
+}
+
+pub fn field_input_remount<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    secret: bool,
+    remount_id: Id,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    if secret {
+        secure_input(value, placeholder, remount_id, on_change)
+    } else {
+        plain_input_remount(value, placeholder, remount_id, on_change)
     }
 }

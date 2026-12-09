@@ -7,7 +7,7 @@ use crate::theme;
 
 use super::app::App;
 use super::message::Message;
-use super::widgets::secure_input;
+use super::widgets::{input_remount_id, secure_input};
 
 pub fn view_shell_loading<'a>() -> Element<'a, Message> {
     auth_shell(column![
@@ -24,7 +24,7 @@ pub fn view_shell_fatal<'a>(msg: &str) -> Element<'a, Message> {
 }
 
 pub fn view_setup<'a>(app: &'a App) -> Element<'a, Message> {
-    let _epoch = app.input_epoch;
+    let epoch = app.input_epoch;
     let mut col: Column<Message> = column![
         theme::title("Create profile"),
         theme::meta(
@@ -32,9 +32,19 @@ pub fn view_setup<'a>(app: &'a App) -> Element<'a, Message> {
         ),
         theme::body("Long random passphrase (15–1024 bytes). There is no recovery."),
         theme::meta("Passphrase"),
-        secure_input(&app.setup_pass, "Passphrase", Message::SetupPass),
+        secure_input(
+            &app.setup_pass,
+            "Passphrase",
+            input_remount_id("setup_pass", epoch),
+            Message::SetupPass,
+        ),
         theme::meta("Confirm"),
-        secure_input(&app.setup_confirm, "Confirm", Message::SetupConfirm),
+        secure_input(
+            &app.setup_confirm,
+            "Confirm",
+            input_remount_id("setup_confirm", epoch),
+            Message::SetupConfirm,
+        ),
         Space::new().height(Length::Fixed(8.0)),
     ]
     .spacing(8)
@@ -49,7 +59,7 @@ pub fn view_setup<'a>(app: &'a App) -> Element<'a, Message> {
 }
 
 pub fn view_unlock<'a>(app: &'a App) -> Element<'a, Message> {
-    let _epoch = app.input_epoch;
+    let epoch = app.input_epoch;
     let mut col: Column<Message> = column![
         theme::title("Unlock"),
         theme::meta("Enter your profile passphrase."),
@@ -57,6 +67,7 @@ pub fn view_unlock<'a>(app: &'a App) -> Element<'a, Message> {
         secure_input(
             &app.unlock_pass,
             "Passphrase",
+            input_remount_id("unlock_pass", epoch),
             Message::UnlockPass,
         ),
         Space::new().height(Length::Fixed(8.0)),
@@ -73,14 +84,30 @@ pub fn view_unlock<'a>(app: &'a App) -> Element<'a, Message> {
 }
 
 pub fn view_change_pass<'a>(app: &'a App) -> Element<'a, Message> {
+    let epoch = app.input_epoch;
     let mut col = column![
         theme::title("Change passphrase"),
         theme::meta("Current"),
-        secure_input(&app.change_cur, "Current", Message::ChangeCur),
+        secure_input(
+            &app.change_cur,
+            "Current",
+            input_remount_id("change_cur", epoch),
+            Message::ChangeCur,
+        ),
         theme::meta("New"),
-        secure_input(&app.change_new, "New", Message::ChangeNew),
+        secure_input(
+            &app.change_new,
+            "New",
+            input_remount_id("change_new", epoch),
+            Message::ChangeNew,
+        ),
         theme::meta("Confirm"),
-        secure_input(&app.change_confirm, "Confirm", Message::ChangeConf),
+        secure_input(
+            &app.change_confirm,
+            "Confirm",
+            input_remount_id("change_confirm", epoch),
+            Message::ChangeConf,
+        ),
     ]
     .spacing(8)
     .max_width(440);

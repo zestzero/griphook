@@ -8,7 +8,9 @@ use crate::theme;
 
 use super::app::App;
 use super::message::Message;
-use super::widgets::{field_input, multiline_input, plain_input, secret_mask};
+use super::widgets::{
+    field_input, field_input_remount, input_remount_id, multiline_input, plain_input, secret_mask,
+};
 
 pub fn view_editor<'a>(app: &'a App) -> Element<'a, Message> {
     let Some(draft) = app.draft.as_ref() else {
@@ -42,8 +44,15 @@ pub fn view_editor<'a>(app: &'a App) -> Element<'a, Message> {
     ]
     .spacing(8);
 
+    let remount_epoch = app.input_epoch;
     for (idx, field) in draft.item.fields.iter().enumerate() {
-        col = col.push(view_field(draft, idx, field, revealing_field));
+        col = col.push(view_field(
+            draft,
+            idx,
+            field,
+            revealing_field,
+            remount_epoch,
+        ));
     }
 
     let kind = draft.new_custom_kind;
@@ -90,6 +99,7 @@ fn view_field<'a>(
     idx: usize,
     field: &'a crate::model::Field,
     revealing_field: Option<uuid::Uuid>,
+    remount_epoch: u64,
 ) -> Element<'a, Message> {
     let editing = draft.editing_secret.contains(&field.id);
     let preset_len = match draft.item.category {
@@ -120,11 +130,23 @@ fn view_field<'a>(
                 ]);
         }
     } else if field.kind.is_multiline() {
-        block = block.push(multiline_input(
-            field.value.as_str(),
-            "Value",
-            move |v| Message::EditorField { idx, value: v },
-        ));
+        let remount = input_remount_id("editor-multiline", remount_epoch.saturating_add(idx as u64));
+        if field.kind.is_concealed() {
+            // iced has no multiline secure widget; mask single-line editor for concealed notes.
+            block = block.push(field_input_remount(
+                field.value.as_str(),
+                "Value",
+                true,
+                remount,
+                move |v| Message::EditorField { idx, value: v },
+            ));
+        } else {
+            block = block.push(multiline_input(
+                field.value.as_str(),
+                "Value",
+                move |v| Message::EditorField { idx, value: v },
+            ));
+        }
         let mut actions = row![
             theme::ghost_btn("Paste").on_press(Message::EditorPasteField(idx)),
         ]
@@ -138,11 +160,13 @@ fn view_field<'a>(
         block = block.push(actions);
     } else if field.kind.is_concealed() {
         let val = field.value.as_str();
+        let remount = input_remount_id("editor-secret", remount_epoch.saturating_add(idx as u64));
         block = block
-            .push(field_input(
+            .push(field_input_remount(
                 val,
                 "Value",
                 true,
+                remount,
                 move |v| Message::EditorSecretField { idx, value: v },
             ))
             .push(row![

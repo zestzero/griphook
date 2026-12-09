@@ -185,6 +185,12 @@ impl App {
         self.input_epoch = self.input_epoch.saturating_add(1);
     }
 
+    pub fn dismiss_client_secret(&mut self) {
+        if let Some(mut secret) = self.last_client_secret.take() {
+            zeroize_string(&mut secret);
+        }
+    }
+
     pub fn clear_sensitive_inputs(&mut self) {
         zeroize_string(&mut self.setup_pass);
         zeroize_string(&mut self.setup_confirm);
@@ -192,6 +198,7 @@ impl App {
         zeroize_string(&mut self.change_cur);
         zeroize_string(&mut self.change_new);
         zeroize_string(&mut self.change_confirm);
+        self.dismiss_client_secret();
         self.draft = None;
         self.change_pass_open = false;
         self.broker_on_lock();
@@ -233,6 +240,29 @@ impl App {
         self.focused = focused;
         if !focused {
             self.tick_policy();
+            self.remount_auth_inputs_on_blur();
+        }
+    }
+
+    /// Drop iced `text_input` widget caches for passphrase fields when the window blurs.
+    fn remount_auth_inputs_on_blur(&mut self) {
+        match self.screen {
+            Screen::Setup => {
+                zeroize_string(&mut self.setup_pass);
+                zeroize_string(&mut self.setup_confirm);
+                self.input_epoch = self.input_epoch.saturating_add(1);
+            }
+            Screen::Unlock => {
+                zeroize_string(&mut self.unlock_pass);
+                self.input_epoch = self.input_epoch.saturating_add(1);
+            }
+            Screen::Main if self.change_pass_open => {
+                zeroize_string(&mut self.change_cur);
+                zeroize_string(&mut self.change_new);
+                zeroize_string(&mut self.change_confirm);
+                self.input_epoch = self.input_epoch.saturating_add(1);
+            }
+            _ => {}
         }
     }
 

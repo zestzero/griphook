@@ -9,6 +9,7 @@ use crate::session::{take_paste_text, Session};
 use super::app::{App, ItemDraft, Screen};
 use super::message::Message;
 use super::widgets::zeroize_string;
+use zeroize::Zeroizing;
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match &message {
@@ -43,10 +44,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::CreateProfile => {
-            let pass = app.setup_pass.as_bytes().to_vec();
-            let conf = app.setup_confirm.as_bytes().to_vec();
+            let pass = Zeroizing::new(app.setup_pass.as_bytes().to_vec());
+            let conf = Zeroizing::new(app.setup_confirm.as_bytes().to_vec());
             if let Some(session) = &mut app.session {
-                match session.create_profile(&pass, &conf) {
+                match session.create_profile(pass.as_ref(), conf.as_ref()) {
                     Ok(()) => {
                         zeroize_string(&mut app.setup_pass);
                         zeroize_string(&mut app.setup_confirm);
@@ -77,11 +78,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ChangePassSave => {
-            let cur = app.change_cur.as_bytes().to_vec();
-            let newp = app.change_new.as_bytes().to_vec();
-            let conf = app.change_confirm.as_bytes().to_vec();
+            let cur = Zeroizing::new(app.change_cur.as_bytes().to_vec());
+            let newp = Zeroizing::new(app.change_new.as_bytes().to_vec());
+            let conf = Zeroizing::new(app.change_confirm.as_bytes().to_vec());
             if let Some(session) = app.session.as_mut() {
-                match session.change_passphrase(&cur, &newp, &conf) {
+                match session.change_passphrase(cur.as_ref(), newp.as_ref(), conf.as_ref()) {
                     Ok(()) => {
                         app.clear_sensitive_inputs();
                         app.change_pass_open = false;
@@ -406,7 +407,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::DismissClientSecret => {
-            app.last_client_secret = None;
+            app.dismiss_client_secret();
             Task::none()
         }
         Message::ClientName(n) => {
@@ -457,9 +458,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
 }
 
 fn do_unlock(app: &mut App) -> Task<Message> {
-    let pass = app.unlock_pass.as_bytes().to_vec();
+    let pass = Zeroizing::new(app.unlock_pass.as_bytes().to_vec());
     if let Some(session) = &mut app.session {
-        match session.unlock(&pass) {
+        match session.unlock(pass.as_ref()) {
             Ok(()) => {
                 zeroize_string(&mut app.unlock_pass);
                 app.error = None;
