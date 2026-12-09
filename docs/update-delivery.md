@@ -31,7 +31,7 @@ Griphook’s approved plan is a **local, human-only** desktop binary with **no o
 
 ### D. Cross-compile / multi-OS same crate
 
-- `eframe` can target other desktops later; still a **native binary per platform**.
+- iced targets the supported macOS desktop build; still a **native binary per release**.
 - Does **not** remove the need to distribute a new binary per release.
 - WebAssembly build would be a different product (browser storage ≠ `~/.griphook` sealed profile).
 

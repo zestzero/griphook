@@ -68,7 +68,7 @@ Tests use temporary directories and synthetic passphrases. They exercise crypto 
 | Path | Role |
 |------|------|
 | `src/main.rs` | Entry: core-dump limit, launch UI |
-| `src/ui.rs` | `eframe` / `egui` desktop UI |
+| `src/ui/**` | iced 0.14 macOS desktop UI |
 | `src/session.rs` | Unlock/lock, timers, mutations |
 | `src/model.rs` | Profile JSON model and validation |
 | `src/crypto.rs` | `profile.ghv` seal/open |
@@ -81,7 +81,7 @@ Tests use temporary directories and synthetic passphrases. They exercise crypto 
 | `Profile storage is not safe to use` | Home or ancestors group/other-writable, symlink, bad mode/ACL, root/setuid |
 | `Griphook is already open` | Another Griphook holds `profile.lock` |
 | Slow unlock | Expected: Argon2id (64 MiB, 3 passes) on every unlock/setup/change |
-| GUI fails to start | Missing CLT / GPU stack; check terminal error from `eframe` |
+| GUI fails to start | Missing CLT / Metal GPU stack; check terminal error from iced |
 
 ## Docs folder
 

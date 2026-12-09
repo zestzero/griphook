@@ -9,7 +9,7 @@ How Griphook keeps credentials away from AI agents, and how a **permissioned loc
 ```mermaid
 flowchart TB
   subgraph owner["Owner machine (trusted UID)"]
-    UI["eframe UI<br/>human only"]
+    UI["iced UI<br/>human only"]
     SES["session (in RAM)<br/>key + Profile JSON"]
     STORE["store (~/.griphook)<br/>profile.ghv + lock"]
     UI <--> SES
