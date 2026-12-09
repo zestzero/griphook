@@ -54,9 +54,10 @@ impl GriphookApp {
         egui::ScrollArea::vertical()
             .id_salt("item_editor")
             .auto_shrink([false, true])
+            .max_width(ui.available_width().min(ui.max_rect().width()))
             .max_height((ui.available_height() - 80.0).max(120.0))
             .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
+                ui.set_max_width(ui.available_width().min(ui.max_rect().width()));
                 for (idx, field) in draft.item.fields.iter_mut().enumerate() {
                     theme::field_block(ui, |ui| {
                         ui.label(
@@ -77,7 +78,9 @@ impl GriphookApp {
                                     );
                                 } else {
                                     ui.add(
-                                        egui::Label::new(field.value.as_str()).selectable(false),
+                                        egui::Label::new(field.value.as_str())
+                                            .selectable(false)
+                                            .wrap(),
                                     );
                                 }
                                 ui.horizontal_wrapped(|ui| {
@@ -102,14 +105,17 @@ impl GriphookApp {
                             }
                         } else if field.kind.is_multiline() {
                             let mut buf = field.value.as_str().to_string();
-                            let output = TextEdit::multiline(&mut buf)
-                                .desired_width(ui.available_width())
-                                .desired_rows(4)
-                                .id_source(format!("f_{}", field.id))
-                                .show(ui);
-                            let mut state = output.state;
-                            state.clear_undoer();
-                            state.store(ui.ctx(), output.response.id);
+                            theme::with_field_width(ui, |ui| {
+                                let w = ui.available_width();
+                                let output = TextEdit::multiline(&mut buf)
+                                    .desired_width(w)
+                                    .desired_rows(4)
+                                    .id_source(format!("f_{}", field.id))
+                                    .show(ui);
+                                let mut state = output.state;
+                                state.clear_undoer();
+                                state.store(ui.ctx(), output.response.id);
+                            });
                             field.value = SecretString::new(buf);
                             ui.horizontal_wrapped(|ui| {
                                 if theme::ghost_button(ui, "Paste").clicked() {
@@ -135,14 +141,18 @@ impl GriphookApp {
                             });
                         } else {
                             let mut buf = field.value.as_str().to_string();
-                            let output = TextEdit::singleline(&mut buf)
-                                .desired_width(ui.available_width())
-                                .margin(egui::Margin::symmetric(10, 8))
-                                .id_source(format!("f_{}", field.id))
-                                .show(ui);
-                            let mut state = output.state;
-                            state.clear_undoer();
-                            state.store(ui.ctx(), output.response.id);
+                            theme::with_field_width(ui, |ui| {
+                                let w = ui.available_width();
+                                let output = TextEdit::singleline(&mut buf)
+                                    .desired_width(w)
+                                    .clip_text(true)
+                                    .margin(egui::Margin::symmetric(10, 8))
+                                    .id_source(format!("f_{}", field.id))
+                                    .show(ui);
+                                let mut state = output.state;
+                                state.clear_undoer();
+                                state.store(ui.ctx(), output.response.id);
+                            });
                             field.value = SecretString::new(buf);
                             if theme::ghost_button(ui, "Paste").clicked() {
                                 paste_target = Some(idx);
@@ -215,14 +225,18 @@ impl GriphookApp {
 
         if let Some(draft) = self.draft.as_mut() {
             ui.add_space(8.0);
-            // Full-width label + wrapped kind/Add so controls never clip on the right.
-            ui.set_max_width(ui.available_width());
-            ui.add(
-                TextEdit::singleline(&mut draft.new_custom_label)
-                    .hint_text("Custom field")
-                    .desired_width(ui.available_width())
-                    .margin(egui::Margin::symmetric(10, 8)),
-            );
+            // Label + kind/Add; input width capped to parent.
+            ui.set_max_width(ui.available_width().min(ui.max_rect().width()));
+            theme::with_field_width(ui, |ui| {
+                let w = ui.available_width();
+                ui.add(
+                    TextEdit::singleline(&mut draft.new_custom_label)
+                        .hint_text("Custom field")
+                        .desired_width(w)
+                        .clip_text(true)
+                        .margin(egui::Margin::symmetric(10, 8)),
+                );
+            });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("custom_kind")

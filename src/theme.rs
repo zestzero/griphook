@@ -115,14 +115,16 @@ pub fn detail_pane_frame() -> Frame {
 
 /// Constrain children to the pane width so TextEdit cannot grow the layout.
 pub fn column(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let w = ui.available_width();
+    let w = ui.available_width().min(ui.max_rect().width()).max(24.0);
     ui.set_width(w);
     ui.set_max_width(w);
-    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_max_width(w);
+        ui.set_min_width(w.min(ui.available_width()));
         add_contents(ui);
     });
 }
+
 
 /// Text nav row (vault / category). Selected uses lime fill + on_accent text.
 #[must_use]
@@ -160,13 +162,14 @@ pub fn card_selected_frame() -> Frame {
         .inner_margin(Margin::symmetric(12, 10))
 }
 
-/// Flat field block (mock-style): justified column, soft divider, no expanding cards.
+/// Flat field block: width locked to parent so children cannot expand the pane.
 pub fn field_block(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let w = ui.available_width();
+    let w = ui.available_width().min(ui.max_rect().width()).max(24.0);
     ui.allocate_ui_with_layout(
         Vec2::new(w, 0.0),
-        egui::Layout::top_down_justified(egui::Align::Min),
+        egui::Layout::top_down(egui::Align::Min),
         |ui| {
+            ui.set_min_width(w);
             ui.set_max_width(w);
             add_contents(ui);
         },
@@ -174,6 +177,51 @@ pub fn field_block(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     ui.add_space(6.0);
     ui.separator();
     ui.add_space(10.0);
+}
+
+/// Max width for form inputs: 80% of the parent’s usable width.
+#[must_use]
+pub fn field_edit_width(ui: &Ui) -> f32 {
+    let parent = ui.available_width().min(ui.max_rect().width());
+    (parent * 0.8).clamp(24.0, parent.max(24.0))
+}
+
+/// Run `add` inside a UI whose width is hard-capped (TextEdit cannot grow past it).
+pub fn with_field_width(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let w = field_edit_width(ui);
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_width(w);
+            ui.set_max_width(w);
+            ui.set_width(w);
+            add(ui);
+        },
+    );
+}
+
+/// Single-line edit hard-capped at 80% of parent width.
+#[must_use]
+pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
+    let w = field_edit_width(ui);
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_width(w);
+            ui.set_max_width(w);
+            ui.set_width(w);
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(hint)
+                    .desired_width(w)
+                    .clip_text(true)
+                    .margin(egui::Margin::symmetric(10, 8)),
+            )
+        },
+    )
+    .inner
 }
 
 pub fn nested_frame() -> Frame {
@@ -195,16 +243,8 @@ pub fn category_chip(ui: &mut Ui, label: &str) {
         });
 }
 
-/// Full-width single-line edit that stays inside the parent (no layout blowout).
-#[must_use]
-pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .hint_text(hint)
-            .desired_width(ui.available_width())
-            .margin(egui::Margin::symmetric(10, 8)),
-    )
-}
+
+
 
 pub fn auth_card_frame() -> Frame {
     Frame::new()
